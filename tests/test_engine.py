@@ -7,11 +7,22 @@ import random
 import re
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Sequence, Set, Tuple
 
-from chief.engine import Engine
-from chief.store import ADDED, DUPLICATE, REPLACED, DataError, Store, read_jsonl
+from chief.engine import Engine, answer_line
+from chief.records import PARSERS
+from chief.store import (
+    ADDED,
+    DUPLICATE,
+    REPLACED,
+    SUPERSEDED,
+    DataError,
+    Store,
+    canonical,
+    read_jsonl,
+)
 from chief.timeutil import parse_instant
 from chief.trace import REJECTED, USED, Trace
 from tests import support
@@ -75,51 +86,79 @@ def answers(engine: Engine) -> Dict[str, Any]:
 
 
 class MemoTests(unittest.TestCase):
-    """Replaying an unchanged request returns the remembered answer itself."""
+    """Replaying an unchanged request is served from memory, as a fresh copy."""
 
     def setUp(self) -> None:
         self.engine = support.load(mails=[letter(), hold("m-hold", ist("14:00"))])
 
-    def test_replay_returns_the_same_object(self) -> None:
-        first = support.ask(self.engine, MID)
-        self.assertIs(support.ask(self.engine, MID), first)
+    def assertRecalled(self, at: str, first: Mapping[str, Any], **fields: Any) -> None:
+        again, remembered = support.recalled(self.engine, at, **fields)
+        self.assertTrue(remembered, "the answer was worked out again")
+        self.assertEqual(again, first)
+        self.assertIsNot(again, first)
+
+    def test_replay_is_remembered(self) -> None:
+        first, remembered = support.recalled(self.engine, MID)
+        self.assertFalse(remembered)
+        self.assertRecalled(MID, first)
         self.assertEqual(first["followup"]["receipt"], "m-hold")
+
+    def test_a_caller_changing_an_answer_never_changes_the_next_one(self) -> None:
+        first = support.ask(self.engine, MID)
+        pristine = json.loads(json.dumps(first))
+        first["followup"]["state"] = "X"
+        first["agreement"]["riders"].append("d-forged")
+        first["next"] = None
+        self.assertRecalled(MID, pristine)
+        engine = Engine(self.engine.store, [support.question(MID, "q-mid")])
+        listed = dict(engine.answer_all())
+        listed["q-mid"]["approval"]["cleared"] = True
+        listed["q-mid"]["agreement"]["riders"].append("d-forged")
+        self.assertEqual(dict(engine.answer_all()), {"q-mid": pristine})
+        self.assertEqual(list(engine.lines()), [answer_line("q-mid", pristine)])
 
     def test_identity_ignores_the_question_id_and_wording(self) -> None:
         first = support.ask(self.engine, MID)
-        again = support.ask(self.engine, MID, id="q-other", text="Are the buses booked?")
-        self.assertIs(again, first)
+        self.assertRecalled(MID, first, id="q-other", text="Are the buses booked?")
 
     def test_another_spelling_of_the_instant_is_the_same_request(self) -> None:
         first = support.ask(self.engine, ist("16:00"))
-        self.assertIs(support.ask(self.engine, utc("10:30:00")), first)
+        self.assertRecalled(utc("10:30:00"), first)
 
     def test_a_different_instant_viewer_or_task_is_a_different_request(self) -> None:
         first = support.ask(self.engine, MID)
-        self.assertIsNot(support.ask(self.engine, ist("16:00:01")), first)
+        self.assertFalse(support.recalled(self.engine, ist("16:00:01"))[1])
         self.assertEqual(support.ask(self.engine, MID, viewer=ANALYST), NO_ANSWER)
         self.assertEqual(support.ask(self.engine, MID, task="t-missing"), NO_ANSWER)
-        self.assertIs(support.ask(self.engine, MID), first)
+        self.assertRecalled(MID, first)
 
     def test_a_refusal_is_remembered_too(self) -> None:
         first = support.ask(self.engine, MID, viewer=ANALYST)
-        self.assertIs(support.ask(self.engine, MID, viewer=ANALYST), first)
+        self.assertRecalled(MID, first, viewer=ANALYST)
 
     def test_a_duplicate_record_keeps_the_remembered_answer(self) -> None:
         first = support.ask(self.engine, MID)
         change = self.engine.apply("mail", hold("m-hold", utc("08:30")))
         self.assertEqual(change.status, DUPLICATE)
-        self.assertIs(support.ask(self.engine, MID), first)
+        self.assertRecalled(MID, first)
 
     def test_a_change_in_the_room_retires_the_remembered_answer(self) -> None:
         first = support.ask(self.engine, MID)
-        change = self.engine.apply("mail", hold("m-hold", ist("14:00"), delivery="bounced"))
+        # One second later, so this version outranks the one held.
+        change = self.engine.apply("mail", hold("m-hold", ist("14:00:01"), delivery="bounced"))
         self.assertEqual(change.status, REPLACED)
-        second = support.ask(self.engine, MID)
-        self.assertIsNot(second, first)
+        second, remembered = support.recalled(self.engine, MID)
+        self.assertFalse(remembered)
         self.assertEqual(first["followup"]["state"], "kept")
         self.assertEqual(second["followup"], support.expected("followup", state="overdue"))
-        self.assertIs(support.ask(self.engine, MID), second)
+        self.assertRecalled(MID, second)
+
+    def test_a_superseded_version_keeps_the_remembered_answer(self) -> None:
+        first = support.ask(self.engine, MID)
+        change = self.engine.apply("mail", hold("m-hold", ist("13:59:59"), delivery="bounced"))
+        self.assertEqual(change.status, SUPERSEDED)
+        self.assertEqual(self.engine.affected(change), [])
+        self.assertRecalled(MID, first)
 
     def test_a_live_revocation_closes_the_room_at_once(self) -> None:
         self.assertIsNotNone(support.ask(self.engine, MID)["agreement"])
@@ -127,15 +166,18 @@ class MemoTests(unittest.TestCase):
         self.assertEqual(support.ask(self.engine, MID), NO_ANSWER)
         self.assertIsNotNone(support.ask(self.engine, ist("15:39:59"))["agreement"])
 
-    def test_a_traced_replay_hands_out_the_remembered_object(self) -> None:
+    def test_a_traced_replay_is_worked_out_but_equals_the_remembered_answer(self) -> None:
         first = support.ask(self.engine, MID)
         trace = Trace()
-        self.assertIs(self.engine.answer(support.question(MID), trace), first)
+        traced = self.engine.answer(support.question(MID), trace)
+        self.assertEqual(traced, first)
+        self.assertIsNot(traced, first)
         self.assertTrue(trace.items)
+        self.assertRecalled(MID, first)
 
     def test_tracing_first_does_not_change_what_is_remembered(self) -> None:
         traced = self.engine.answer(support.question(MID), Trace())
-        self.assertIs(support.ask(self.engine, MID), traced)
+        self.assertRecalled(MID, traced)
         fresh = support.load(mails=[letter(), hold("m-hold", ist("14:00"))])
         self.assertEqual(traced, support.ask(fresh, MID))
 
@@ -179,23 +221,69 @@ class QuestionTests(unittest.TestCase):
                     self._load([first, dict(first, **change)])
                 self.assertIn("questions.jsonl:2", str(raised.exception))
 
-    def test_a_malformed_question_line_is_refused_with_its_line(self) -> None:
+    MALFORMED = (
+        ("at", "2026-12-14T14:00"),
+        ("at", "2026-12-14T14:00:00.5+05:30"),
+        ("at", None),
+        ("id", ""),
+        ("id", 7),
+        ("viewer", 7),
+        ("task", None),
+        ("org", ["AC"]),
+    )
+
+    def test_strict_loading_refuses_a_malformed_question_line_with_its_line(self) -> None:
         good = support.question(ist("14:00"), "q-1")
-        for field, value in (
-            ("at", "2026-12-14T14:00"),
-            ("at", None),
-            ("id", ""),
-            ("viewer", 7),
-            ("task", None),
-            ("org", ["AC"]),
-        ):
+        for field, value in self.MALFORMED:
             bad = dict(good, id="q-2")
             bad[field] = value
             with self.subTest(field=field, value=value):
+                support.write_dataset(self.folder, questions=[good, bad])
                 with self.assertRaises(DataError) as raised:
-                    self._load([good, bad])
+                    Engine.from_folder(self.folder, strict=True)
                 self.assertIn("questions.jsonl:2", str(raised.exception))
                 self.assertIn(field, str(raised.exception))
+
+    def test_a_malformed_question_with_an_id_is_answered_with_nulls(self) -> None:
+        good = support.question(ist("14:00"), "q-1")
+        for field, value in self.MALFORMED:
+            bad = dict(good, id="q-2")
+            bad[field] = value
+            with self.subTest(field=field, value=value):
+                engine = self._load([good, bad, dict(good, id="q-3")])
+                got = list(engine.answer_all())
+                if field == "id":
+                    self.assertEqual([qid for qid, _ in got], ["q-1", "q-3"])
+                    self.assertIn("no usable id", engine.report.notes[0])
+                else:
+                    self.assertEqual([qid for qid, _ in got], ["q-1", "q-2", "q-3"])
+                    self.assertEqual(got[1][1], NO_ANSWER)
+                    self.assertIn("answered with nulls", engine.report.notes[0])
+                self.assertEqual(got[0][1], support.expected_answer())
+                self.assertEqual(got[-1][1], support.expected_answer())
+                self.assertEqual(engine.report.count, 1)
+                self.assertTrue(engine.report.notes[0].startswith("questions.jsonl:2: "))
+                self.assertEqual([q["id"] for q in engine.questions], ["q-1", "q-3"])
+
+    def test_lines_that_are_not_questions_are_skipped(self) -> None:
+        support.write_dataset(self.folder, questions=[support.question(ist("14:00"), "q-1")])
+        with open(self.folder / "questions.jsonl", "a", encoding="utf-8") as handle:
+            handle.write('{"id": "q-2", \n[1, 2]\n"q-3"\n')
+        engine = Engine.from_folder(self.folder)
+        self.assertEqual([qid for qid, _ in engine.answer_all()], ["q-1"])
+        self.assertEqual(engine.report.count, 3)
+        with self.assertRaises(DataError):
+            Engine.from_folder(self.folder, strict=True)
+
+    def test_unreadable_lines_sharing_an_id_follow_the_replay_rule(self) -> None:
+        good = support.question(ist("14:00"), "q-1")
+        broken = dict(good, id="q-2", at="noon")
+        engine = self._load([good, broken, dict(broken, text="Again?")])
+        self.assertEqual([qid for qid, _ in engine.answer_all()], ["q-1", "q-2"])
+        for second in (dict(broken, at="later"), dict(good, id="q-2"), dict(good, at="noon")):
+            with self.subTest(second=second), self.assertRaises(DataError) as raised:
+                self._load([good, broken, second])
+            self.assertIn("questions.jsonl:3", str(raised.exception))
 
     def test_a_missing_questions_file_is_refused(self) -> None:
         support.write_dataset(self.folder)
@@ -254,17 +342,25 @@ class RoomScopedChangeTests(unittest.TestCase):
             "link": PILOT_TASK,
         }
 
+    def assertUntouched(self) -> None:
+        """Every loaded question is still served from memory, unchanged."""
+        for question in self.engine.questions:
+            after, remembered = support.served(self.engine, question)
+            self.assertTrue(remembered, question["id"])
+            self.assertEqual(after, self.before[question["id"]])
+
     def test_only_the_changed_room_is_answered_again(self) -> None:
         change = self.engine.apply("chat", self._pause("2026-12-14T16:10+05:30"))
         self.assertEqual((change.status, change.room), (ADDED, PILOT_ROOM))
         recomputed = 0
         for question in self.engine.questions:
-            after = self.engine.answer(question)
+            after, remembered = support.served(self.engine, question)
             if self._in_pilot_room(question):
                 recomputed += 1
-                self.assertIsNot(after, self.before[question["id"]])
+                self.assertFalse(remembered, question["id"])
             else:
-                self.assertIs(after, self.before[question["id"]])
+                self.assertTrue(remembered, question["id"])
+                self.assertEqual(after, self.before[question["id"]])
         self.assertGreater(recomputed, 0)
         self.assertLess(recomputed, len(self.engine.questions))
 
@@ -295,8 +391,11 @@ class RoomScopedChangeTests(unittest.TestCase):
         late = self.engine.apply("chat", self._pause("2026-12-14T16:12:01+05:30"))
         self.assertNotIn(opening, self.engine.affected(late))
         self.assertEqual(self.engine.answer(opening), self.before["x29e267e6f08b"])
-        on_time = self.engine.apply("chat", self._pause("2026-12-14T16:12:00+05:30"))
-        self.assertEqual(on_time.status, REPLACED)
+        # A new record: the earlier copy of the same id would lose to the later one.
+        on_time = self.engine.apply(
+            "chat", dict(self._pause("2026-12-14T16:12:00+05:30"), id="live-pause-2")
+        )
+        self.assertEqual(on_time.status, ADDED)
         self.assertIn(opening, self.engine.affected(on_time))
         self.assertEqual(self.engine.answer(opening)["next"]["action"], "pause_contact")
 
@@ -305,8 +404,7 @@ class RoomScopedChangeTests(unittest.TestCase):
         change = self.engine.apply(table, record)
         self.assertEqual(change.status, DUPLICATE)
         self.assertEqual(self.engine.affected(change), [])
-        for question in self.engine.questions:
-            self.assertIs(self.engine.answer(question), self.before[question["id"]])
+        self.assertUntouched()
 
     def test_a_staff_change_may_affect_the_whole_organisation(self) -> None:
         person = next(record for table, record in shipped_rows() if table == "staff")
@@ -318,8 +416,7 @@ class RoomScopedChangeTests(unittest.TestCase):
         record = dict(self._pause("2026-12-14T16:10+05:30"), org="ZZ")
         change = self.engine.apply("chat", record)
         self.assertEqual(self.engine.affected(change), [])
-        for question in self.engine.questions:
-            self.assertIs(self.engine.answer(question), self.before[question["id"]])
+        self.assertUntouched()
 
     def test_a_change_in_an_unknown_room_affects_nothing(self) -> None:
         record = dict(self._pause("2026-12-14T16:10+05:30"), room="room-new")
@@ -363,6 +460,12 @@ def altered(table: str, record: Row) -> Row:
     return dict(record, due="2026-12-14T16:59+05:30")
 
 
+def one_second_later(record: Row) -> Row:
+    """A copy of ``record`` stamped one second after it, in UTC."""
+    moment = datetime.fromtimestamp(parse_instant(record["at"]) + 1, timezone.utc)
+    return dict(record, at=moment.strftime("%Y-%m-%dT%H:%M:%S+00:00"))
+
+
 class ApplyEqualsFreshLoadTests(unittest.TestCase):
     """After any live change the answers equal those of a fresh load of the same records."""
 
@@ -396,22 +499,34 @@ class ApplyEqualsFreshLoadTests(unittest.TestCase):
         self.assertEqual(answers(engine), self.reference)
 
     def test_replaced_records_reach_the_answers_of_a_fresh_load(self) -> None:
-        engine = Engine.from_folder(SHIPPED)
-        self.assertEqual(answers(engine), self.reference)
         moved = 0
         for position in sample(self.rows, 3):
             table, record = self.rows[position]
             changed = altered(table, record)
+            if table != "staff":
+                # Recorded a second later, so the changed version outranks the original.
+                changed = one_second_later(changed)
+            parse = PARSERS[table]
+            wins = canonical(parse(changed)) > canonical(parse(record)) or table != "staff"
+            engine = Engine.from_folder(SHIPPED)
             with self.subTest(table=table, id=record["id"]):
-                self.assertEqual(engine.apply(table, changed).status, REPLACED)
+                first = engine.apply(table, changed).status
+                self.assertEqual(first, REPLACED if wins else SUPERSEDED)
                 rows = list(self.rows)
-                rows[position] = (table, changed)
+                rows[position] = (table, changed if wins else record)
                 after = answers(engine)
                 self.assertEqual(after, answers(built(rows, self.questions)))
                 moved += after != self.reference
-                self.assertEqual(engine.apply(table, changed).status, DUPLICATE)
-                self.assertEqual(engine.apply(table, record).status, REPLACED)
-                self.assertEqual(answers(engine), self.reference)
+                # Delivered again, or the losing version again: nothing moves.
+                again = engine.apply(table, changed).status
+                self.assertEqual(again, DUPLICATE if wins else SUPERSEDED)
+                original = engine.apply(table, record).status
+                self.assertEqual(original, SUPERSEDED if wins else DUPLICATE)
+                self.assertEqual(answers(engine), after)
+                # Both versions delivered the other way round end in the same answers.
+                both = list(self.rows)
+                both.insert(position, (table, changed))
+                self.assertEqual(answers(built(both, self.questions)), after)
         # The sample is not inert: a fair share of the replacements move an answer.
         self.assertGreater(moved, 5)
 

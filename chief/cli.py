@@ -1,21 +1,27 @@
 """Command-line interface.
 
 ``run`` writes one JSON object per question and nothing else on standard
-output, so the result can be piped straight into a checker. Problems with the
-input are reported in one line on standard error with exit status 2.
+output, so the result can be piped straight into a checker. Rows that cannot
+be read are skipped, and one warning line on standard error says how many;
+``--strict`` makes the first of them an error instead. Problems that leave
+nothing to answer from (a missing folder or file, a file that is not UTF-8)
+are reported in one line on standard error with exit status 2.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib
 import os
+import stat
 import sys
 from pathlib import Path
-from typing import Any, Callable, Optional, Sequence, Tuple
+from typing import Any, Callable, FrozenSet, Optional, Sequence, Tuple
 
 from chief import __version__
-from chief.engine import QUESTIONS_FILE, Engine, answer_line
+from chief.engine import QUESTIONS_FILE, Engine
+from chief.records import TABLES
 from chief.store import DataError
 
 __all__ = ["build_parser", "main"]
@@ -27,19 +33,110 @@ EXIT_FAILURE = 1
 EXIT_USAGE = 2
 
 
+_INPUT_FILES: Tuple[str, ...] = tuple(f"{table}.jsonl" for table in TABLES) + (QUESTIONS_FILE,)
+
+
+def _identity(path: str) -> Optional[Tuple[int, int]]:
+    """Device and inode of an existing path, so that two spellings compare equal."""
+    try:
+        found = os.stat(path)
+    except OSError:
+        return None
+    return found.st_dev, found.st_ino
+
+
+def _output_target(output: Path, folder: Path) -> str:
+    """Resolve where answers will be written, refusing anywhere that holds input.
+
+    Symbolic links are followed first, so a link cannot smuggle the answers
+    onto an input table. Folders are compared by device and inode as well as
+    by name, which also covers case-insensitive file systems.
+    """
+    target = os.path.realpath(output)
+    data = os.path.realpath(folder)
+    inputs = {os.path.realpath(os.path.join(folder, name)) for name in _INPUT_FILES}
+    data_identity = _identity(data)
+    input_identities: FrozenSet[Optional[Tuple[int, int]]] = frozenset(
+        _identity(path) for path in inputs
+    ) - {None}
+    refused = target in inputs or _identity(target) in input_identities
+    parent = target
+    while not refused:
+        refused = parent == data or (
+            data_identity is not None and _identity(parent) == data_identity
+        )
+        above = os.path.dirname(parent)
+        if above == parent:
+            break
+        parent = above
+    if refused:
+        raise DataError(
+            f"refusing to write answers to {output}: it is an input file or inside the data folder"
+        )
+    if os.path.isdir(target):
+        raise DataError(f"cannot write answers to {output}: it is a directory")
+    if not os.path.isdir(os.path.dirname(target)):
+        raise DataError(f"cannot write answers to {output}: no such directory")
+    return target
+
+
+def _write(target: str, text: str) -> None:
+    """Put ``text`` at ``target`` whole or not at all.
+
+    A regular file is written beside the target and renamed over it, so a
+    failure part-way leaves no partial file and the old one intact. Anything
+    else that already exists there, such as a pipe or ``/dev/null``, cannot be
+    renamed over and is written to directly.
+    """
+    if os.path.exists(target) and not os.path.isfile(target):
+        with open(target, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+        return
+    if os.path.exists(target):
+        mode = stat.S_IMODE(os.stat(target).st_mode)
+    else:
+        mask = os.umask(0)
+        os.umask(mask)
+        mode = 0o666 & ~mask
+    # Imported here: it is slow to load, and only this path needs it.
+    import tempfile
+
+    directory, name = os.path.split(target)
+    descriptor, temporary = tempfile.mkstemp(prefix=f".{name}.", suffix=".tmp", dir=directory)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temporary, mode)
+        os.replace(temporary, target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temporary)
+        raise
+
+
+def _warn(engine: Engine) -> None:
+    """Say on standard error, in one line, how many rows could not be read."""
+    summary = engine.report.summary()
+    if summary is not None:
+        print(f"chief: warning: {_one_line(summary)}", file=sys.stderr)
+
+
 def _run(args: argparse.Namespace) -> int:
     """Answer every question of a folder as JSON Lines."""
-    engine = Engine.from_folder(args.folder)
+    target = None if args.output is None else _output_target(args.output, args.folder)
+    engine = Engine.from_folder(args.folder, strict=args.strict)
     # Everything is rendered before anything is written, so a failure part-way
     # can never leave a truncated answer file behind.
-    text = "".join(answer_line(question_id, groups) for question_id, groups in engine.answer_all())
-    if args.output is None:
+    text = "".join(engine.lines())
+    if target is None:
         sys.stdout.write(text)
         # Flush here so a closed pipe is reported now, not at interpreter exit.
         sys.stdout.flush()
     else:
-        with open(args.output, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(text)
+        _write(target, text)
+    _warn(engine)
     return EXIT_OK
 
 
@@ -51,6 +148,7 @@ def _inspect(args: argparse.Namespace) -> int:
     for name, count in counts.items():
         print(f"{name:<{width}}  {count:>7}")
     print(f"organisations: {len(engine.store.orgs())}, rooms: {engine.store.room_count()}")
+    _warn(engine)
     return EXIT_OK
 
 
@@ -62,7 +160,16 @@ def _add_run(commands: Any) -> None:
     )
     parser.add_argument("folder", type=Path, help=_FOLDER_HELP)
     parser.add_argument(
-        "-o", "--output", type=Path, metavar="FILE", help="write here instead of standard output"
+        "-o",
+        "--output",
+        type=Path,
+        metavar="FILE",
+        help="write here instead of standard output; never inside the data folder",
+    )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="stop at the first unreadable row instead of skipping it with a warning",
     )
     parser.set_defaults(handler=_run)
 

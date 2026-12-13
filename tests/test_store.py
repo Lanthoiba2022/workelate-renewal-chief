@@ -14,6 +14,7 @@ from chief.store import (
     ADDED,
     DUPLICATE,
     REPLACED,
+    SUPERSEDED,
     Change,
     DataError,
     Store,
@@ -145,7 +146,7 @@ class IngestTests(unittest.TestCase):
                 )
                 self.assertFalse(change.applies_at(parse_instant(MID)))
         self.assertEqual(snapshot(self.store), before)
-        self.assertIs(support.ask(self.engine, MID), answer)
+        self.assertEqual(support.recalled(self.engine, MID), (answer, True))
 
     def test_same_instant_in_another_spelling_is_still_a_duplicate(self) -> None:
         before = snapshot(self.store)
@@ -159,10 +160,10 @@ class IngestTests(unittest.TestCase):
         self.assertEqual(self.store.ingest("mail", noisy).status, DUPLICATE)
         self.assertEqual(snapshot(self.store), before)
 
-    def test_changed_content_replaces_the_earlier_copy(self) -> None:
+    def test_changed_content_recorded_later_replaces_the_earlier_copy(self) -> None:
         counts, version, _, _ = snapshot(self.store)
         self.assertEqual(support.ask(self.engine, MID)["followup"]["receipt"], "m-hold")
-        bounced = hold("m-hold", ist("14:00"), delivery="bounced")
+        bounced = hold("m-hold", ist("14:00:01"), delivery="bounced")
         change = self.store.ingest("mail", bounced)
         self.assertEqual(
             change, Change(REPLACED, "mail", "m-hold", ORG, ROOM, parse_instant(ist("14:00")))
@@ -175,11 +176,20 @@ class IngestTests(unittest.TestCase):
 
     def test_replacement_takes_effect_from_the_earlier_of_the_two_instants(self) -> None:
         later = self.store.ingest("mail", hold("m-hold", ist("14:30")))
-        self.assertEqual(later.since, parse_instant(ist("14:00")))
-        earlier = self.store.ingest("mail", hold("m-hold", ist("13:30")))
-        self.assertEqual(earlier.since, parse_instant(ist("13:30")))
-        self.assertTrue(earlier.applies_at(parse_instant(ist("13:30"))))
-        self.assertFalse(earlier.applies_at(parse_instant(ist("13:29:59"))))
+        self.assertEqual((later.status, later.since), (REPLACED, parse_instant(ist("14:00"))))
+        self.assertTrue(later.applies_at(parse_instant(ist("14:00"))))
+        self.assertFalse(later.applies_at(parse_instant(ist("13:59:59"))))
+
+    def test_a_version_recorded_earlier_than_the_one_held_is_superseded(self) -> None:
+        before = snapshot(self.store)
+        answer = support.ask(self.engine, MID)
+        earlier = self.store.ingest("mail", hold("m-hold", ist("13:30"), delivery="bounced"))
+        self.assertEqual(
+            earlier, Change(SUPERSEDED, "mail", "m-hold", ORG, ROOM, parse_instant(ist("13:30")))
+        )
+        self.assertFalse(earlier.applies_at(parse_instant(ist("18:00"))))
+        self.assertEqual(snapshot(self.store), before)
+        self.assertEqual(support.recalled(self.engine, MID), (answer, True))
 
     def test_a_new_id_is_added(self) -> None:
         counts, version, _, _ = snapshot(self.store)
@@ -212,7 +222,9 @@ class IngestTests(unittest.TestCase):
         same = self.store.ingest("staff", staff(OWNER))
         self.assertEqual((same.status, same.room, same.since), (DUPLICATE, None, None))
         self.assertEqual(self.store.version(ORG, ROOM), version)
-        moved = self.store.ingest("staff", staff(OWNER, email="owner@new.example"))
+        # Staff carry no instant, so content ranks the versions: this address
+        # sorts after the old one and wins in any delivery order.
+        moved = self.store.ingest("staff", staff(OWNER, email="z-owner@new.example"))
         self.assertEqual(moved, Change(REPLACED, "staff", OWNER, ORG, None, None))
         self.assertTrue(moved.applies_at(0))
         self.assertEqual(self.store.version(ORG, ROOM), version + 1)
@@ -381,7 +393,7 @@ class OrganisationIsolationTests(unittest.TestCase):
                     change = store.ingest(table, row)
                     self.assertEqual((change.status, change.org), (ADDED, OTHER_ORG))
         self.assertEqual(store.version(ORG, ROOM), version)
-        self.assertIs(support.ask(self.alone, MID), answer)
+        self.assertEqual(support.recalled(self.alone, MID), (answer, True))
         self.assertEqual(support.ask(self.alone, MID), support.ask(support.load(), MID))
 
 
@@ -585,10 +597,14 @@ class ReadTests(unittest.TestCase):
     def test_bad_record_names_file_line_and_field(self) -> None:
         support.write_dataset(self.folder, mails=[letter(), hold("m-hold", "14:00")])
         with self.assertRaises(DataError) as raised:
-            Store.from_folder(self.folder)
+            Store.from_folder(self.folder, strict=True)
         message = str(raised.exception)
         self.assertTrue(message.startswith("mail.jsonl:2: field 'at':"), message)
         self.assertNotIn("\n", message)
+        lenient = Store.from_folder(self.folder)
+        self.assertEqual(lenient.report.count, 1)
+        self.assertEqual(lenient.report.notes, [message])
+        self.assertEqual(lenient.counts()["mail"], 1)
 
     def test_unknown_extra_fields_are_ignored(self) -> None:
         rows = support.tables()

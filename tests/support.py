@@ -17,7 +17,9 @@ import json
 import tempfile
 from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
+from unittest import mock
 
+from chief import rules
 from chief.engine import Engine
 
 __all__ = [
@@ -67,6 +69,8 @@ __all__ = [
     "priced",
     "question",
     "quote",
+    "recalled",
+    "served",
     "quote_lines",
     "reminder",
     "rider",
@@ -483,6 +487,29 @@ def load(**overrides: Any) -> Engine:
 def ask(engine: Engine, at: str, **fields: Any) -> Dict[str, Any]:
     """Answer the lead's question about the task at ``at`` on a loaded engine."""
     return engine.answer(question(at, **fields))
+
+
+def served(engine: Engine, asked: Mapping[str, Any]) -> Tuple[Dict[str, Any], bool]:
+    """Answer ``asked``; also say whether the answer came from the engine's memory.
+
+    An answer worked out afresh always passes the access gate, so a request
+    that never reaches it was served from what the engine remembered.
+    """
+    gate = rules.open_snapshot
+    calls: List[Any] = []
+
+    def counted(*args: Any, **kwargs: Any) -> Any:
+        calls.append(args)
+        return gate(*args, **kwargs)
+
+    with mock.patch.object(rules, "open_snapshot", counted):
+        got = engine.answer(asked)
+    return got, not calls
+
+
+def recalled(engine: Engine, at: str, **fields: Any) -> Tuple[Dict[str, Any], bool]:
+    """Ask like :func:`ask`; also say whether the answer came from memory."""
+    return served(engine, question(at, **fields))
 
 
 def answer(at: str, viewer: str = LEAD, **overrides: Any) -> Dict[str, Any]:

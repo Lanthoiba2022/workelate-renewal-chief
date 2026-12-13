@@ -162,15 +162,17 @@ def open_snapshot(
     ``task`` is the question's task as looked up in the question's own
     organisation, or ``None`` when that organisation has no such task. The
     viewer's latest access entry for the task's room, among those recorded by
-    ``now``, must be a grant. A revocation takes effect at its own instant,
+    ``now``, must be a grant; an access row that could not be read leaves an
+    entry that is not one. A revocation takes effect at its own instant,
     and when a grant and a revocation share the latest instant the revocation
     wins. An unknown task, a task not yet recorded and a missing grant are
-    deliberately indistinguishable to the caller.
+    deliberately indistinguishable to the caller. A viewer whose access row
+    could not be read, not even its instant, is refused at every instant.
     """
     if task is None or task.at > now:
         return None
     room = store.room(task.org, task.room)
-    if room is None:
+    if room is None or viewer in room.denied:
         return None
     line = room.timeline(ACCESS_OF, viewer)
     entries = line.latest_tied(now) if line is not None else []

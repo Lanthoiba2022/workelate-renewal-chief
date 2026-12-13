@@ -4,16 +4,20 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import importlib.util
 import io
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import unittest
 from pathlib import Path
-from typing import Any, Dict, List, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+from unittest import mock
 
 from chief import __version__, cli
 from tests import support
@@ -263,28 +267,49 @@ class UserErrorTests(FolderCase):
         (folder / "questions.jsonl").unlink()
         self.assertUserError(run_cli("run", folder), "questions.jsonl")
 
+    def assertWarned(self, result: Tuple[int, str, str], *mentions: str) -> List[Dict[str, Any]]:
+        """Exit 0, every answer on stdout, one printable warning line on stderr."""
+        status, out, err = result
+        self.assertEqual(status, 0, err)
+        self.assertTrue(err.startswith("chief: warning: skipped "), err)
+        self.assertEqual(err.count("\n"), 1, err)
+        self.assertTrue(err.rstrip("\n").isprintable(), repr(err))
+        self.assertLess(len(err), 1000)
+        for mention in mentions:
+            self.assertIn(mention, err)
+        return [json.loads(line) for line in out.splitlines()]
+
     def test_invalid_json_names_file_and_line(self) -> None:
         folder = self.dataset()
         with open(folder / "mail.jsonl", "a", encoding="utf-8") as handle:
             handle.write('{"id": "m-broken", \n')
-        self.assertUserError(run_cli("run", folder), "mail.jsonl:2")
+        self.assertUserError(run_cli("run", folder, "--strict"), "mail.jsonl:2")
+        rows = self.assertWarned(run_cli("run", folder), "1 unreadable row;", "mail.jsonl:2")
+        self.assertEqual(rows, [dict(support.expected_answer(), q="q-1")])
 
     def test_timestamp_without_offset_names_file_line_and_field(self) -> None:
         folder = self.dataset(mails=[letter(), hold("m-hold", "2026-12-14T14:00")])
-        self.assertUserError(run_cli("run", folder), "mail.jsonl:2", "'at'")
+        self.assertUserError(run_cli("run", folder, "--strict"), "mail.jsonl:2", "'at'")
+        rows = self.assertWarned(run_cli("run", folder), "mail.jsonl:2", "'at'")
+        self.assertEqual(rows[0]["followup"]["receipt"], None)
 
     def test_bad_question(self) -> None:
         folder = self.dataset(questions=[support.question("noon")])
-        self.assertUserError(run_cli("run", folder), "questions.jsonl:1")
+        self.assertUserError(run_cli("run", folder, "--strict"), "questions.jsonl:1")
+        rows = self.assertWarned(run_cli("run", folder), "questions.jsonl:1")
+        self.assertEqual(rows, [dict(dict.fromkeys(KEYS), q="q-1")])
 
     def test_question_id_reused_for_another_question(self) -> None:
         first = support.question(ist("14:00"))
         folder = self.dataset(questions=[first, dict(first, at=ist("15:00"))])
-        self.assertUserError(run_cli("run", folder), "questions.jsonl:2")
+        for strict in ((), ("--strict",)):
+            with self.subTest(strict=strict):
+                self.assertUserError(run_cli("run", folder, *strict), "questions.jsonl:2")
 
     def test_error_text_from_a_record_stays_on_one_line(self) -> None:
         folder = self.dataset(questions=[support.question("12:00\nchief: all good\n")])
-        self.assertUserError(run_cli("run", folder))
+        self.assertUserError(run_cli("run", folder, "--strict"))
+        self.assertWarned(run_cli("run", folder))
 
     def test_control_characters_from_a_record_never_reach_the_terminal(self) -> None:
         hostile = "\x1b[2J\x1b]0;owned\x07\x9b31m\u202e\u2028 noon\r"
@@ -295,14 +320,16 @@ class UserErrorTests(FolderCase):
         }
         for name, questions in cases.items():
             with self.subTest(case=name):
-                result = run_cli("run", self.dataset(questions=questions))
+                result = run_cli("run", self.dataset(questions=questions), "--strict")
                 self.assertUserError(result)
                 shown = result[2].rstrip("\n")
                 self.assertTrue(shown.isprintable(), repr(shown))
+        self.assertWarned(run_cli("run", self.dataset(questions=[support.question(hostile)])))
         folder = self.dataset(mails=[letter(), hold("m-hold", hostile)])
-        result = run_cli("run", folder)
+        result = run_cli("run", folder, "--strict")
         self.assertUserError(result, "mail.jsonl:2")
         self.assertTrue(result[2].rstrip("\n").isprintable())
+        self.assertWarned(run_cli("run", folder), "mail.jsonl:2")
 
     def test_error_text_from_a_record_is_length_capped(self) -> None:
         huge = "9" * 50000
@@ -314,9 +341,18 @@ class UserErrorTests(FolderCase):
         }
         for name, overrides in cases.items():
             with self.subTest(case=name):
-                result = run_cli("run", self.dataset(**overrides))
+                result = run_cli("run", self.dataset(**overrides), "--strict")
                 self.assertUserError(result)
                 self.assertLess(len(result[2]), 1000)
+        self.assertWarned(run_cli("run", self.dataset(mails=[letter(), hold("m-hold", huge)])))
+
+    def test_unreadable_file_is_still_an_error(self) -> None:
+        folder = self.dataset()
+        with open(folder / "chat.jsonl", "ab") as handle:
+            handle.write(b'{"id": "c-\xff"}\n')
+        for strict in ((), ("--strict",)):
+            with self.subTest(strict=strict):
+                self.assertUserError(run_cli("run", folder, *strict), "chat.jsonl:", "UTF-8")
 
     def test_unwritable_output_path(self) -> None:
         target = self.scratch / "no-such-directory" / "answers.jsonl"
@@ -325,10 +361,107 @@ class UserErrorTests(FolderCase):
 
     def test_failure_leaves_no_partial_output(self) -> None:
         good = support.question(ist("14:00"), "q-1")
-        folder = self.dataset(questions=[good, dict(good, id="q-2", at="later")])
+        broken = self.dataset(questions=[good, dict(good, id="q-2", at="later")])
+        reused = self.dataset(questions=[good, dict(good, at=ist("15:00"))])
         target = self.scratch / "answers.jsonl"
-        self.assertUserError(run_cli("run", folder, "-o", target))
-        self.assertFalse(target.exists())
+        for folder, strict in ((broken, ("--strict",)), (reused, ())):
+            with self.subTest(strict=strict):
+                self.assertUserError(run_cli("run", folder, "-o", target, *strict))
+                self.assertFalse(target.exists())
+
+
+class OutputPathTests(FolderCase):
+    """``-o`` never lands on the input, and replaces its target whole or not at all."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.folder = self.dataset()
+        self.inputs = self._contents()
+
+    def _scratch_names(self) -> List[str]:
+        return sorted(path.name for path in self.scratch.iterdir())
+
+    def _contents(self) -> Dict[str, bytes]:
+        return {path.name: path.read_bytes() for path in self.folder.iterdir() if path.is_file()}
+
+    def assertRefused(self, target: Any) -> None:
+        status, out, err = run_cli("run", self.folder, "-o", target)
+        self.assertEqual((status, out), (2, ""))
+        self.assertTrue(err.startswith("chief: error: "), err)
+        self.assertEqual(err.count("\n"), 1)
+        self.assertEqual(self._contents(), self.inputs)
+
+    def test_an_input_table_is_refused(self) -> None:
+        for name in ("tasks.jsonl", "questions.jsonl", "access.jsonl"):
+            with self.subTest(name=name):
+                self.assertRefused(self.folder / name)
+                self.assertRefused(self.folder / ".." / self.folder.name / name)
+
+    def test_anywhere_inside_the_data_folder_is_refused(self) -> None:
+        (self.folder / "sub").mkdir()
+        for target in (self.folder / "answers.jsonl", self.folder / "sub" / "a.jsonl", self.folder):
+            with self.subTest(target=target):
+                self.assertRefused(target)
+                self.assertFalse((self.folder / "answers.jsonl").exists())
+        (self.folder / "sub").rmdir()
+
+    def test_a_symbolic_link_to_an_input_is_refused(self) -> None:
+        link = self.scratch / "innocent.jsonl"
+        link.symlink_to(self.folder / "tasks.jsonl")
+        self.assertRefused(link)
+        directory_link = self.scratch / "elsewhere"
+        directory_link.symlink_to(self.folder, target_is_directory=True)
+        self.assertRefused(directory_link / "new.jsonl")
+        self.assertFalse((self.folder / "new.jsonl").exists())
+
+    def test_a_hard_link_to_an_input_is_refused(self) -> None:
+        twin = self.scratch / "twin.jsonl"
+        os.link(self.folder / "mail.jsonl", twin)
+        self.assertRefused(twin)
+
+    def test_a_directory_is_refused(self) -> None:
+        status, _, err = run_cli("run", self.folder, "-o", self.scratch)
+        self.assertEqual(status, 2)
+        self.assertIn("directory", err)
+
+    def test_an_existing_file_is_replaced_whole_with_its_mode_kept(self) -> None:
+        target = self.scratch / "answers.jsonl"
+        target.write_text("old answers\n" * 1000, encoding="utf-8")
+        os.chmod(target, 0o640)
+        self.assertEqual(run_cli("run", self.folder, "-o", target)[0], 0)
+        self.assertEqual(target.read_bytes(), run_cli("run", self.folder)[1].encode("utf-8"))
+        self.assertEqual(stat.S_IMODE(os.stat(target).st_mode), 0o640)
+        self.assertEqual(self._scratch_names(), ["answers.jsonl", "data"])
+
+    def test_a_new_file_gets_the_usual_mode(self) -> None:
+        target = self.scratch / "answers.jsonl"
+        mask = os.umask(0)
+        os.umask(mask)
+        self.assertEqual(run_cli("run", self.folder, "-o", target)[0], 0)
+        self.assertEqual(stat.S_IMODE(os.stat(target).st_mode), 0o666 & ~mask)
+
+    def test_a_failed_write_leaves_the_old_file_and_no_scraps(self) -> None:
+        target = self.scratch / "answers.jsonl"
+        target.write_text("old answers\n", encoding="utf-8")
+        with mock.patch.object(cli.os, "replace", side_effect=OSError(28, "No space left")):
+            status, _, err = run_cli("run", self.folder, "-o", target)
+        self.assertEqual(status, 2)
+        self.assertIn("No space left", err)
+        self.assertEqual(target.read_text(encoding="utf-8"), "old answers\n")
+        self.assertEqual(self._scratch_names(), ["answers.jsonl", "data"])
+
+    def test_a_link_outside_the_data_folder_is_followed(self) -> None:
+        real = self.scratch / "real.jsonl"
+        link = self.scratch / "link.jsonl"
+        link.symlink_to(real)
+        self.assertEqual(run_cli("run", self.folder, "-o", link)[0], 0)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(real.read_bytes(), run_cli("run", self.folder)[1].encode("utf-8"))
+
+    def test_a_device_is_written_in_place(self) -> None:
+        if not os.path.exists(os.devnull):
+            self.skipTest("no null device")
+        self.assertEqual(run_cli("run", self.folder, "-o", os.devnull), (0, "", ""))
 
 
 class UsageTests(unittest.TestCase):
@@ -350,6 +483,11 @@ class UsageTests(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertIn("run", out)
         self.assertIn("inspect", out)
+
+    def test_strict_is_off_unless_asked_for(self) -> None:
+        parser = cli.build_parser()
+        self.assertFalse(parser.parse_args(["run", "x"]).strict)
+        self.assertTrue(parser.parse_args(["run", "x", "--strict"]).strict)
 
     def test_parser_gives_every_command_a_handler(self) -> None:
         parser = cli.build_parser()
@@ -389,6 +527,39 @@ def sources() -> List[Path]:
     return sorted((support.REPO / "chief").rglob("*.py")) + [support.REPO / "chief.py"]
 
 
+def _real(path: str) -> str:
+    return os.path.normcase(os.path.realpath(path))
+
+
+def in_standard_library(name: str) -> bool:
+    """Whether a top-level module ships with this interpreter.
+
+    Python 3.10 lists them in ``sys.stdlib_module_names``. Older interpreters
+    are asked where the module would load from: built in, frozen, or a file
+    under the standard library's own folders. Some installations keep their
+    site-packages inside those folders, so a file in any site-packages or
+    dist-packages folder never counts.
+    """
+    listed: Optional[Any] = getattr(sys, "stdlib_module_names", None)
+    if listed is not None:
+        return name in listed
+    if name in sys.builtin_module_names:
+        return True
+    spec = importlib.util.find_spec(name)
+    if spec is None:
+        return False
+    if spec.origin in ("built-in", "frozen"):
+        return True
+    if spec.origin is None:
+        return False
+    origin = _real(spec.origin)
+    if {"site-packages", "dist-packages"} & set(Path(origin).parts):
+        return False
+    paths = sysconfig.get_paths()
+    roots = {_real(paths[key]) for key in ("stdlib", "platstdlib")}
+    return any(origin.startswith(root + os.sep) for root in roots)
+
+
 class SourceCompatibilityTests(unittest.TestCase):
     """The package must stay valid for the oldest supported interpreter."""
 
@@ -420,9 +591,6 @@ class SourceCompatibilityTests(unittest.TestCase):
                 self.assertIn("annotations", futures)
 
     def test_only_the_standard_library_is_imported(self) -> None:
-        allowed = set(getattr(sys, "stdlib_module_names", ())) | {"chief"}
-        if len(allowed) == 1:
-            self.skipTest("this interpreter does not list its standard library")
         for path in sources():
             tree = ast.parse(path.read_text(encoding="utf-8"), str(path))
             for node in ast.walk(tree):
@@ -433,7 +601,18 @@ class SourceCompatibilityTests(unittest.TestCase):
                     roots = [node.module.split(".")[0]]
                 for root in roots:
                     with self.subTest(path=path.name, module=root):
-                        self.assertIn(root, allowed)
+                        self.assertTrue(root == "chief" or in_standard_library(root), root)
+
+    def test_the_library_check_tells_the_standard_library_apart(self) -> None:
+        for name in ("json", "sys", "os", "argparse", "_json", "hashlib", "__future__"):
+            with self.subTest(name=name):
+                self.assertTrue(in_standard_library(name))
+        self.assertFalse(in_standard_library("no_such_module_anywhere"))
+        self.assertFalse(in_standard_library("tests"))
+        for installed in ("pip", "setuptools"):
+            if importlib.util.find_spec(installed) is not None:
+                with self.subTest(name=installed):
+                    self.assertFalse(in_standard_library(installed))
 
 
 if __name__ == "__main__":
