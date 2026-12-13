@@ -20,7 +20,12 @@ export function FollowupChip({
 }) {
   if (refused) return <Badge tone="neutral">No access</Badge>;
   if (!state) return <span className="text-xs text-ink-muted">–</span>;
-  return <Badge tone={PROMISE_TONES[state] ?? "neutral"}>{label(PROMISE_STATE_LABELS, state)}</Badge>;
+  return (
+    <Badge tone={PROMISE_TONES[state] ?? "neutral"}>
+      <span className="sr-only">Hold request: </span>
+      {label(PROMISE_STATE_LABELS, state)}
+    </Badge>
+  );
 }
 
 export function promiseTone(state: string): Tone {
