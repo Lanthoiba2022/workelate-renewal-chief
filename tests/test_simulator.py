@@ -49,8 +49,8 @@ class CleanTest(unittest.TestCase):
         for text in ("tail\x1b[3", "tail\x1b", "tail\x1b]0;never closed"):
             self.assertNotIn("\x1b", clean(text))
 
-    def test_control_characters_become_single_spaces(self) -> None:
-        self.assertEqual(clean("one\r\ntwo\tthree\x00four\x07"), "one two three four")
+    def test_breaks_become_spaces_and_other_controls_vanish(self) -> None:
+        self.assertEqual(clean("one\r\ntwo\tthree\x00four\x07"), "one two threefour")
 
     def test_direction_overrides_and_zero_width_marks_are_dropped(self) -> None:
         self.assertEqual(clean("pay\u202eeetarts\u200b now\u2028next"), "payeetarts now next")

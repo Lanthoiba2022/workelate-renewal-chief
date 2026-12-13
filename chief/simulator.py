@@ -15,12 +15,10 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
-import unicodedata
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
-from chief import rules
+from chief import rules, textsafe
 
 __all__ = [
     "BODY_LIMIT",
@@ -41,67 +39,24 @@ __all__ = [
 
 LABEL_LIMIT = 120
 BODY_LIMIT = 2000
-_ELLIPSIS = "..."
-
-# Terminal escape sequences: CSI, OSC, then any other two-character escape.
-# Each alternative is a run of single quantifiers over disjoint character
-# classes, so matching is linear in the input.
-_ESCAPES = re.compile(
-    r"\x1b\[[0-?]*[ -/]*[@-~]"
-    r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?"
-    r"|\x1b[@-_]"
-)
-# Controls and separators become a space; invisible formatting characters
-# (zero-width, direction overrides) and lone surrogates are dropped outright,
-# because they can reorder or disguise what a terminal shows.
-_SPACED = frozenset(("Cc", "Zl", "Zp"))
-_DROPPED = frozenset(("Cf", "Cs"))
-
-
-def _cap(text: str, limit: int) -> str:
-    """Shorten ``text`` to ``limit`` characters, marking the cut."""
-    if limit <= 0:
-        return ""
-    if len(text) <= limit:
-        return text
-    if limit <= len(_ELLIPSIS):
-        return text[:limit]
-    return text[: limit - len(_ELLIPSIS)].rstrip() + _ELLIPSIS
-
-
-def _visible(text: str) -> str:
-    """Drop escape sequences and anything a terminal would act on."""
-    kept: List[str] = []
-    for char in _ESCAPES.sub("", text):
-        category = unicodedata.category(char)
-        if category in _SPACED:
-            kept.append(" ")
-        elif category not in _DROPPED:
-            kept.append(char)
-    return "".join(kept)
-
-
 def clean(text: Any, limit: int = LABEL_LIMIT) -> str:
     """Return ``text`` as one safe line for a terminal or a draft.
 
-    Escape sequences and control characters are removed, runs of whitespace
-    collapse to one space and the result is capped at ``limit`` characters.
+    The same sanitiser as every other output, with a shorter default cap.
     """
-    if text is None:
-        return ""
-    if not isinstance(text, str):
-        text = str(text)
-    return _cap(" ".join(_visible(text).split()), limit)
+    return textsafe.clean(text, limit)
 
 
 def clean_block(text: Any, limit: int = BODY_LIMIT) -> str:
     """Return ``text`` as safe lines: like :func:`clean`, but line breaks stay."""
-    if text is None:
+    if text is None or limit <= 0:
         return ""
-    if not isinstance(text, str):
-        text = str(text)
-    lines = [clean(line, limit) for line in text.replace("\r\n", "\n").split("\n")]
-    return _cap("\n".join(lines).strip("\n"), limit)
+    raw = text if isinstance(text, str) else str(text)
+    lines = [textsafe.clean(line, limit) for line in raw.replace("\r\n", "\n").split("\n")]
+    block = "\n".join(lines).strip("\n")
+    if len(block) <= limit:
+        return block
+    return block[: max(limit - len(textsafe.ELLIPSIS), 0)].rstrip() + textsafe.ELLIPSIS[:limit]
 
 
 # --- reminders -------------------------------------------------------------

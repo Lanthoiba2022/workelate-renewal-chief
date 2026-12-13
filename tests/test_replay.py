@@ -151,7 +151,7 @@ class PilotTimelineTest(unittest.TestCase):
         self.assertTrue(all(first["state"][area] for area in replay.AREAS))
         self.assertIn("Arjun Mehta owns the promise", first["state"]["responsibility"][0])
         self.assertIn("revision 2", first["state"]["price"][0])
-        self.assertIn("10.00%", first["state"]["price"][0])
+        self.assertIn("increase 10% (INR 5,28,000)", first["state"]["price"][0])
         self.assertIn("overdue", first["state"]["delivery"][0])
 
     def test_the_accepted_handoff_changes_the_owner(self) -> None:
@@ -172,8 +172,8 @@ class PilotTimelineTest(unittest.TestCase):
         letter = stop["new_records"][1]["label"]
         self.assertTrue(letter.startswith("quote revision 3 received from"))
         line = stop["changes"]["price"][0]
-        self.assertIn("Valid offer is now revision 3: increase 4.09% (was 10.00%)", line)
-        self.assertIn("INR 5,496,000", line)
+        self.assertIn("Valid offer is now revision 3: increase 4.09% (was 10%)", line)
+        self.assertIn("INR 54,96,000", line)
         self.assertIn("within both policy limits", stop["changes"]["approval"][0])
         self.assertEqual(stop["changes"]["responsibility"], [])
 

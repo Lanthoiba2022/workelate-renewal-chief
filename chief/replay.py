@@ -33,7 +33,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Tuple
 
-from chief import rules
+from chief import rules, textsafe
 from chief.engine import GROUPS, Engine
 from chief.records import (
     ACCESS_OF,
@@ -150,14 +150,9 @@ def clock(instant: int, reference: Optional[int] = None) -> str:
     return f"{day}, {text}"
 
 
-def _money(amount: int) -> str:
-    return f"INR {amount:,}"
-
-
-def _percent(bps: int) -> str:
-    """Basis points as a percentage, by integer arithmetic: 409 -> ``4.09%``."""
-    whole, part = divmod(abs(bps), 100)
-    return f"{'-' if bps < 0 else ''}{whole}.{part:02d}%"
+# Money and rates are written exactly as the explanation writes them.
+_money = textsafe.inr
+_percent = textsafe.percent
 
 
 def _rate(bps: int) -> str:
