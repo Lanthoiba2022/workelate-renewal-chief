@@ -48,6 +48,13 @@ python3 chief.py replay  data/1000/renewal --twice --live
 python3 chief.py bench   data/1000/renewal data/10000/renewal --markdown
 ```
 
+## Web view
+
+`web/` is a read-only Next.js view over the same commands: each question with its
+evidence, the clock replay with its proofs, and the measured performance. It shows the
+engine's JSON as it is and computes no answer of its own. See `web/README.md`
+(`cd web && npm install && npm run dev`, then open http://localhost:3000).
+
 ## How it works
 
 | Module | Role |
