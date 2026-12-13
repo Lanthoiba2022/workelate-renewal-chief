@@ -312,7 +312,9 @@ def read_approval(task: Row, room: Room, terms: Optional[Terms],
     """Policy limits, officer sign-offs on the exact quote and the VP's instruction."""
     policy = latest(room["policy"])
     if policy is None:
-        return None
+        # Nothing to judge against: no officer can have cleared anything.
+        return {"instruction": None, "paused": False, "policy": None, "vp": None,
+                "finance": None, "over_limit": False, "cleared": False}
     over = over_limit(policy, terms, offer) if terms and offer else False
     # The latest vote on this exact quote stands whatever it says, so a later
     # hold or withdrawal supersedes an earlier approval.
@@ -364,9 +366,14 @@ def may_reserve(task: Row, mail: Row, sent: datetime, room: Room, staff: Sequenc
     return sender in (address_of(staff, org, viewer), address_of(staff, org, owner))
 
 
-def find_receipt(task: Row, terms: Terms, room: Room, staff: Sequence[Row],
+def find_receipt(task: Row, terms: Optional[Terms], room: Room, staff: Sequence[Row],
                  viewer: Any) -> Optional[Row]:
-    """First delivered HOLD for the exact lot sent to the desk by the then-owner or the lead."""
+    """First delivered HOLD for the exact lot sent to the desk by the then-owner or the lead.
+
+    Without readable terms there is no desk or lot, so nothing can count.
+    """
+    if terms is None:
+        return None
     opened = instant(task.get("at"))
     prefix = "HOLD {} / ".format(terms.lot)
     hits = []
@@ -381,14 +388,14 @@ def find_receipt(task: Row, terms: Terms, room: Room, staff: Sequence[Row],
     return min(hits, key=recorded) if hits else None
 
 
-def read_followup(task: Row, terms: Terms, room: Room, staff: Sequence[Row],
+def read_followup(task: Row, terms: Optional[Terms], room: Room, staff: Sequence[Row],
                   viewer: Any, due: datetime, now: datetime) -> Dict[str, Any]:
     """Owner, promise and reservation state as of the question, for the lead asking it."""
     owner, handoff = owner_at(task, room["handoffs"], now)
     receipt = find_receipt(task, terms, room, staff, viewer)
     if receipt is not None:
         state = "kept" if reached(receipt.get("at"), due) else "late"
-    elif now >= terms.cutoff:
+    elif terms is not None and now >= terms.cutoff:
         state = "expired"
     else:
         state = "open" if now <= due else "overdue"
@@ -446,7 +453,7 @@ def answer(question: Mapping[str, Any],
                            "year_one": offer.year_one}
     result["approval"] = read_approval(task, room, terms, offer)
     due = instant(task.get("due"))
-    if terms and due:
+    if due:
         followup = read_followup(task, terms, room, tables["staff"], viewer, due, now)
         result["followup"] = followup
         result["next"] = read_next(task, room, result["approval"], followup, due)
