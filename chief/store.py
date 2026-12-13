@@ -120,6 +120,11 @@ class Timeline:
         """Rows recorded at or before ``now``, oldest first."""
         return self.rows[: bisect_right(self.ats, now)]
 
+    def between(self, after: Optional[int], until: int) -> List[Any]:
+        """Rows recorded after ``after`` (from the start when ``None``) and by ``until``."""
+        low = 0 if after is None else bisect_right(self.ats, after)
+        return self.rows[low : bisect_right(self.ats, until, low)]
+
     def latest(self, now: int) -> Optional[Any]:
         """The most recent row recorded at or before ``now``."""
         count = bisect_right(self.ats, now)
@@ -145,6 +150,10 @@ class Room:
     def timeline(self, index: str, key: Hashable = None) -> Optional[Timeline]:
         """Return the timeline filed under ``index`` and ``key``, if any."""
         return self._lines.get((index, key))
+
+    def timelines(self, index: str) -> List[Timeline]:
+        """Return every timeline filed under ``index``, whatever its key."""
+        return [line for (name, _), line in self._lines.items() if name == index]
 
     def file(self, row: Any) -> None:
         """File ``row`` under each of its index slots."""
