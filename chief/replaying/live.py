@@ -25,7 +25,7 @@ from chief.engine import Engine, answer_line
 from chief.records import HANDOFF_TABLE, MAIL_TABLE, TABLES
 from chief.replaying.common import Event, Question, digest, instant_of, plain, when
 from chief.replaying.scene import Scene, Selection, label, walk
-from chief.store import DUPLICATE, DataError, Store, read_jsonl
+from chief.store import DUPLICATE, UNCHANGED, DataError, Store, read_jsonl
 from chief.timeutil import format_ist, parse_instant
 
 __all__ = [
@@ -312,15 +312,17 @@ def _totals(shown: Sequence[Mapping[str, Any]]) -> Dict[str, int]:
     """Delivery counts over the described records only."""
     return {
         "deliveries": 2 * len(shown),
-        "duplicates_ignored": sum(1 for item in shown if item["replay"] == DUPLICATE),
+        "duplicates_ignored": sum(1 for item in shown if item["replay"] in UNCHANGED),
         "re_answered_total": sum(item["re_answered"] for item in shown),
         "re_answered_on_replay_total": sum(item["re_answered_on_replay"] for item in shown),
     }
 
 
 def _repeats_ignored(deliveries: Iterable[Mapping[str, Any]]) -> bool:
+    # A repeat is ignored when it changes nothing: a duplicate of the version
+    # held, or another copy of a version that already lost to it.
     return all(
-        item["replay"] == DUPLICATE and item["re_answered_on_replay"] == 0 for item in deliveries
+        item["replay"] in UNCHANGED and item["re_answered_on_replay"] == 0 for item in deliveries
     )
 
 
