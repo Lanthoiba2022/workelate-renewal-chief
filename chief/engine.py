@@ -8,6 +8,7 @@ touched.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Tuple
 
@@ -18,7 +19,7 @@ from chief.store import DUPLICATE, Change, DataError, Store, read_jsonl
 from chief.timeutil import parse_instant
 from chief.trace import Trace
 
-__all__ = ["GROUPS", "Engine"]
+__all__ = ["GROUPS", "Engine", "answer_line"]
 
 Answer = Dict[str, Optional[Dict[str, Any]]]
 Question = Dict[str, str]
@@ -85,6 +86,15 @@ def _load_questions(path: Path) -> List[Question]:
             )
     return questions
 
+
+
+def answer_line(question_id: str, groups: Mapping[str, Any]) -> str:
+    """Render one answer exactly as the answer file holds it, newline included.
+
+    The single definition of the output format, so every command that writes
+    or compares answers agrees on the bytes.
+    """
+    return json.dumps({"q": question_id, **groups}, separators=(",", ":")) + "\n"
 
 class Engine:
     """Answers renewal questions from a :class:`Store` of records."""

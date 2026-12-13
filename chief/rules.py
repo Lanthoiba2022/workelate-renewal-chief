@@ -79,7 +79,7 @@ __all__ = [
 GROUPS = ("agreement", "price", "approval", "followup", "next")
 
 # Record vocabulary.
-GRANT = "grant"
+GRANT, REVOKE = "grant", "revoke"
 SIGNED, ISSUED, DRAFT = "signed", "issued", "draft"
 RECEIVED, BOUNCED = "received", "bounced"
 LIVE = "open"

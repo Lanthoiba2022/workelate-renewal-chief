@@ -9,14 +9,13 @@ from __future__ import annotations
 
 import argparse
 import importlib
-import json
 import os
 import sys
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence, Tuple
 
 from chief import __version__
-from chief.engine import QUESTIONS_FILE, Engine
+from chief.engine import QUESTIONS_FILE, Engine, answer_line
 from chief.store import DataError
 
 __all__ = ["build_parser", "main"]
@@ -33,11 +32,7 @@ def _run(args: argparse.Namespace) -> int:
     engine = Engine.from_folder(args.folder)
     # Everything is rendered before anything is written, so a failure part-way
     # can never leave a truncated answer file behind.
-    lines = [
-        json.dumps({"q": question_id, **groups}, separators=(",", ":"))
-        for question_id, groups in engine.answer_all()
-    ]
-    text = "".join(line + "\n" for line in lines)
+    text = "".join(answer_line(question_id, groups) for question_id, groups in engine.answer_all())
     if args.output is None:
         sys.stdout.write(text)
         # Flush here so a closed pipe is reported now, not at interpreter exit.
