@@ -39,6 +39,8 @@ __all__ = [
 
 LABEL_LIMIT = 120
 BODY_LIMIT = 2000
+
+
 def clean(text: Any, limit: int = LABEL_LIMIT) -> str:
     """Return ``text`` as one safe line for a terminal or a draft.
 
@@ -258,6 +260,15 @@ class Draft:
         }
 
 
+def _scope(org: str, task: str) -> Tuple[str, str]:
+    """An organisation and task as a held draft stores them: cleaned the same way.
+
+    A draft cleans its fields as it is built, so a raw id with a control
+    character or past the length cap must be cleaned before it is compared.
+    """
+    return clean(org), clean(task)
+
+
 class Outbox:
     """Drafts held for review. There is deliberately no way to send one."""
 
@@ -283,11 +294,12 @@ class Outbox:
         longer called for are withdrawn unsent. Settling the same drafts again
         therefore changes nothing.
         """
-        wanted = {draft.key: draft for draft in drafts if (draft.org, draft.task) == (org, task)}
+        scope = _scope(org, task)
+        wanted = {draft.key: draft for draft in drafts if (draft.org, draft.task) == scope}
         stale = [
             key
             for key, draft in self._held.items()
-            if (draft.org, draft.task) == (org, task) and key not in wanted
+            if (draft.org, draft.task) == scope and key not in wanted
         ]
         for key in stale:
             del self._held[key]
@@ -296,6 +308,8 @@ class Outbox:
 
     def held(self, org: Optional[str] = None, task: Optional[str] = None) -> List[Draft]:
         """Return the held drafts, optionally of one organisation or task."""
+        org = None if org is None else clean(org)
+        task = None if task is None else clean(task)
         return [
             draft
             for draft in self._held.values()

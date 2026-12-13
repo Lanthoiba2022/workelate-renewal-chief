@@ -4,19 +4,24 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import io
 import json
 import shutil
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from chief import replay
+from chief import textsafe
 from chief.engine import Engine
+from chief.engine import answer_line as engine_answer_line
 from chief.simulator import Draft
 from chief.store import DataError, Store
 from chief.timeutil import parse_instant
+from tests import support
 
 FOLDER = Path(__file__).resolve().parent.parent / "data" / "1000" / "renewal"
 
@@ -184,7 +189,10 @@ class PilotTimelineTest(unittest.TestCase):
             ["sign-off: cleared", "sign-off: approved"],
         )
         self.assertIn("Price now has both required approvals", stop["changes"]["approval"])
-        self.assertIn("from request_hold to review_price", stop["changes"]["next_step"][0])
+        self.assertIn(
+            'from "Request a capacity-only hold" to "Review the approved price"',
+            stop["changes"]["next_step"][0],
+        )
         self.assertTrue(stop["still_needs_to_act"]["answer"])
 
     def test_the_delivered_hold_changes_delivery_and_withdraws_the_reminder(self) -> None:
@@ -192,10 +200,12 @@ class PilotTimelineTest(unittest.TestCase):
         self.assertEqual(stop["new_records"][0]["label"], "HOLD delivered to booking desk")
         self.assertEqual(
             stop["changes"]["delivery"],
-            [f"Reservation delivered at 4:47 pm: late but held (receipt {RECEIPT})"],
+            [f"Reservation delivered at 4:47 pm: late but held (receipt: mail {RECEIPT})"],
         )
-        self.assertIn("to closed", stop["changes"]["next_step"][0])
-        self.assertIn("Reminder withdrawn (cancel)", stop["changes"]["reminder"][0])
+        self.assertIn('to "Reservation complete"', stop["changes"]["next_step"][0])
+        self.assertIn(
+            "Reminder withdrawn (proposal: cancel the reminder)", stop["changes"]["reminder"][0]
+        )
         self.assertEqual(stop["reminder"]["visible"], 0)
 
     def test_nothing_changes_after_the_cut_off_once_a_receipt_exists(self) -> None:
@@ -377,11 +387,22 @@ class ReplayTwiceTest(unittest.TestCase):
         self.assertTrue(all(item["served_from_memory"] for item in proof["proofs"]))
 
     def test_the_compared_bytes_are_the_answer_file_line(self) -> None:
+        self.assertIs(replay.answer_line, engine_answer_line)
         question = next(q for q in ENGINE.questions if q["id"] == OPENING)
-        groups = ENGINE.answer(question)
-        line = replay.answer_line(OPENING, groups)
-        self.assertEqual(line, json.dumps({"q": OPENING, **groups}, separators=(",", ":")).encode())
+        line = engine_answer_line(OPENING, ENGINE.answer(question))
+        proof = replay.replay_twice(ENGINE, replay.select(ENGINE))["proofs"][0]
+        self.assertEqual(proof["question"], OPENING)
+        self.assertEqual(proof["bytes"], len(line.encode("utf-8")))
+        self.assertEqual(proof["sha256"], hashlib.sha256(line.encode()).hexdigest()[:16])
         self.assertEqual(json.loads(line)["next"]["action"], "request_hold")
+
+    def test_the_verdict_is_computed_once_in_the_data(self) -> None:
+        report = replay.build_report(ENGINE, replay.select(ENGINE), twice=True, records=RECORDS)
+        self.assertTrue(report["twice"]["passed"])
+        self.assertTrue(report["live"]["passed"])
+        report["live"]["passed"] = False
+        self.assertIn("Live feed FAILED", replay.render(report))
+        self.assertIn("Replay proof OK", replay.render(report))
 
     def test_every_task_replays_identically_with_at_most_one_reminder(self) -> None:
         for chosen in all_selections():
@@ -434,11 +455,12 @@ class LiveTest(unittest.TestCase):
         # A quotation nobody has mailed yet is examined but changes no answer.
         self.assertEqual([e["answers_changed"] for e in feed["events"]], [5, 0, 4, 3, 3, 2])
 
-    def test_a_record_after_the_last_request_is_delivered_but_not_described(self) -> None:
+    def test_a_record_after_the_last_request_is_delivered_but_not_counted(self) -> None:
         feed = replay.live(ENGINE, replay.select(ENGINE), RECORDS)
-        unseen = {"count": 1, "re_answered": 0, "answers_changed": 0}
-        self.assertEqual(feed["events_not_shown"], unseen)
-        self.assertEqual(feed["deliveries"], 2 * (len(feed["events"]) + 1))
+        self.assertNotIn("events_not_shown", feed)
+        self.assertEqual(feed["deliveries"], 2 * len(feed["events"]))
+        self.assertTrue(feed["all_repeats_ignored"])
+        self.assertIn("never described", feed["events_scope"])
 
     def test_out_of_order_delivery_reaches_the_same_answers(self) -> None:
         feed = replay.live(ENGINE, replay.select(ENGINE), RECORDS)
@@ -613,8 +635,11 @@ class ChangedDataTest(unittest.TestCase):
             self.assertIsNone(stop["still_needs_to_act"])
         feed = report["live"]
         self.assertEqual([(e["table"], e["id"]) for e in feed["events"]], LATER_RECORDS[:1])
-        self.assertEqual(feed["events_not_shown"]["count"], len(LATER_RECORDS) + 1)
+        self.assertEqual(feed["deliveries"], 2)
         self.assertTrue(feed["matches_full_load"])
+        # The one described record is the only one a correction may touch.
+        self.assertEqual(feed["correction"]["id"], ACCEPTED_HANDOFF)
+        self.assertTrue(feed["correction"]["passed"])
         shown = json.dumps(report) + replay.render(report)
         for _, record_id in LATER_RECORDS[1:]:
             self.assertNotIn(record_id, shown)
@@ -703,20 +728,183 @@ class CommandLineTest(unittest.TestCase):
             run_cli(str(FOLDER / "missing"))
 
 
-class ClockTest(unittest.TestCase):
-    def test_india_clock_times(self) -> None:
-        self.assertEqual(replay.clock(parse_instant("2026-12-14T10:50+00:00")), "4:20 pm")
-        self.assertEqual(replay.clock(parse_instant("2026-12-14T00:05+05:30")), "12:05 am")
-        self.assertEqual(replay.clock(parse_instant("2026-12-14T12:00+05:30")), "12:00 pm")
+def strings(value: Any) -> Iterator[str]:
+    """Every string anywhere in a JSON value, keys included."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            yield key
+            yield from strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from strings(item)
+    elif isinstance(value, str):
+        yield value
 
-    def test_another_day_is_named(self) -> None:
-        today = parse_instant("2026-12-14T16:12+05:30")
-        for stamp, shown in (
-            ("2026-12-13T07:20+05:30", "13 Dec, 7:20 am"),
-            ("2027-01-01T01:20+05:30", "1 Jan 2027, 1:20 am"),
-            ("2026-12-14T09:00+05:30", "9:00 am"),
-        ):
-            self.assertEqual(replay.clock(parse_instant(stamp), today), shown)
+
+def synthetic(folder: Path, questions: int, chats: int) -> Path:
+    """One busy room: many requests about one task and many later records."""
+    asked = [
+        support.question(
+            support.ist(f"{9 + n // 600:02d}:{n // 10 % 60:02d}:{n % 10:02d}"), f"q-{n}"
+        )
+        for n in range(questions)
+    ]
+    notes = [
+        support.chat(
+            f"c-{n}", f"note {n}", support.ist(f"{9 + n // 120:02d}:{n // 2 % 60:02d}:3{n % 2}")
+        )
+        for n in range(chats)
+    ]
+    handoffs = [support.handoff("h-1", support.ist("09:05"))]
+    return support.write_dataset(folder, questions=asked, chats=notes, handoffs=handoffs)
+
+
+class JsonPrivacyTest(unittest.TestCase):
+    def test_hidden_later_records_leave_no_trace_in_the_live_report(self) -> None:
+        task = ENGINE.store.task(ORG, TASK)
+        late = {
+            "id": "late-hidden-note", "org": ORG, "room": task.room, "at": "2026-12-14T23:30+05:30",
+            "writer": "nobody", "text": "after every request", "link": TASK,
+        }  # fmt: skip
+        with tempfile.TemporaryDirectory() as scratch:
+            folder = Path(scratch) / "renewal"
+            shutil.copytree(FOLDER, folder)
+            with (folder / "chat.jsonl").open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(late) + "\n")
+            engine = Engine.from_folder(folder)
+            records = replay.read_records(folder)
+            more = replay.build_report(engine, replay.select(engine), True, records)
+        fewer = replay.build_report(ENGINE, replay.select(ENGINE), True, RECORDS)
+        self.assertEqual(json.dumps(more["live"]), json.dumps(fewer["live"]))
+        self.assertEqual(replay.render(more), replay.render(fewer))
+
+    def test_record_ids_reach_the_json_cleaned(self) -> None:
+        hostile = "h\x1b[2J\u202e\x07-1"
+
+        def rename(row: Dict[str, Any]) -> Dict[str, Any]:
+            return dict(row, id=hostile) if row["id"] == ACCEPTED_HANDOFF else row
+
+        with changed_copy("handoffs", rename) as folder:
+            status, output = run_cli(str(folder), "--twice", "--live", "--json")
+        self.assertEqual(status, 0)
+        report = json.loads(output)
+        found = list(strings(report))
+        self.assertIn(textsafe.clean(hostile), found)
+        for item in found:
+            self.assertFalse(textsafe.has_control(item), repr(item))
+        followup = report["stops"][2]["groups"]["followup"]
+        self.assertEqual(followup["handoff"], textsafe.clean(hostile))
+
+    def test_safe_ids_stay_exactly_as_they_were(self) -> None:
+        report = replay.build_report(ENGINE, replay.select(ENGINE), twice=True, records=RECORDS)
+        self.assertEqual(report["selection"]["task"], TASK)
+        self.assertEqual(report["stops"][2]["groups"]["followup"]["handoff"], ACCEPTED_HANDOFF)
+        self.assertEqual(report["live"]["events"][-1]["id"], RECEIPT)
+
+
+class CorrectionTest(unittest.TestCase):
+    def test_a_corrected_hold_replaces_the_first_and_matches_a_full_load(self) -> None:
+        feed = replay.live(ENGINE, replay.select(ENGINE), RECORDS)
+        fix = feed["correction"]
+        self.assertEqual((fix["table"], fix["id"]), ("mail", RECEIPT))
+        change = (fix["field"], fix["was"], fix["now"])
+        self.assertEqual(change, ("delivery", "delivered", "bounced"))
+        self.assertEqual((fix["first"], fix["replay"]), ("replaced", "duplicate"))
+        self.assertEqual(fix["re_answered_on_replay"], 0)
+        self.assertTrue(fix["matches_full_load"])
+        self.assertEqual(fix["sha256"], fix["full_load_sha256"])
+        self.assertNotEqual(fix["sha256"], feed["full_load_sha256"])
+        self.assertEqual(fix["answers_differing_from_uncorrected"], 2)
+        self.assertTrue(fix["passed"] and feed["passed"])
+
+    def test_the_corrected_files_really_end_differently(self) -> None:
+        def bounce(row: Dict[str, Any]) -> Dict[str, Any]:
+            if row["id"] != RECEIPT:
+                return row
+            return dict(row, delivery="bounced", at="2026-12-14T16:48+05:30")
+
+        with changed_copy("mail", bounce) as folder:
+            engine = Engine.from_folder(folder)
+        last = replay.requests(engine, replay.select(engine))[-1]
+        self.assertEqual(engine.answer(last)["next"]["action"], "escalate")
+        self.assertEqual(ENGINE.answer(last)["next"]["action"], "closed")
+
+    def test_the_text_reports_the_correction(self) -> None:
+        status, output = run_cli(str(FOLDER), "--live", "--no-color")
+        self.assertEqual(status, 0)
+        self.assertIn(f"Correction: mail {RECEIPT} (HOLD delivered to booking desk)", output)
+        self.assertIn("changed from delivered to bounced: replaced, then duplicate", output)
+
+
+class WordingTest(unittest.TestCase):
+    output: str
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.output = run_cli(str(FOLDER), "--twice", "--live", "--no-color")[1]
+
+    def test_codes_are_shown_with_their_labels(self) -> None:
+        for code in ("request_hold", "review_price", "pause_contact", "(replace)", "(cancel)"):
+            self.assertNotIn(code, self.output)
+        self.assertIn("Request a capacity-only hold", self.output)
+        self.assertIn("Keep the reminder: one reminder for Arjun Mehta", self.output)
+        self.assertNotIn("(s)", self.output)
+        self.assertIn("New in this room: 1 record\n", self.output)
+        self.assertIn("New in this room: 2 records\n", self.output)
+
+    def test_india_time_is_named_once_in_the_header(self) -> None:
+        self.assertEqual(self.output.count("India time"), 1)
+        header = self.output.splitlines()[1]
+        self.assertIn("Times are India time (IST), from Mon 14 Dec 2026.", header)
+
+    def test_another_day_is_written_as_the_explanation_writes_it(self) -> None:
+        earlier = support.ist("07:20", "2026-12-13")
+        with tempfile.TemporaryDirectory() as scratch:
+            folder = support.write_dataset(
+                Path(scratch),
+                questions=[support.question(support.ist("15:00"))],
+                handoffs=[support.handoff("h-1", earlier)],
+            )
+            engine = Engine.from_folder(folder)
+        stop = replay.timeline(engine, replay.select(engine))[0]
+        shown = textsafe.ist_when(parse_instant(earlier), parse_instant(support.ist("15:00")))
+        self.assertEqual(shown, "7:20 am on Sun 13 Dec 2026")
+        self.assertIn(f"handoff h-1 accepted at {shown}", stop["state"]["responsibility"][0])
+        self.assertEqual(stop["clock"], "3:00 pm")
+        self.assertFalse(hasattr(replay, "clock"))
+
+
+class LargeInputTest(unittest.TestCase):
+    def test_a_busy_room_is_capped_and_still_proved(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            folder = synthetic(Path(scratch), questions=2000, chats=500)
+            began = time.perf_counter()
+            status, output = run_cli(str(folder), "--twice", "--live", "--json")
+            spent = time.perf_counter() - began
+        report = json.loads(output)
+        self.assertEqual(status, 0)
+        self.assertTrue(report["ok"])
+        self.assertLess(spent, 10.0)
+        self.assertEqual(report["selection"]["requests"], 2000)
+        self.assertTrue(report["selection"]["capped"])
+        self.assertEqual(len(report["stops"]), replay.REQUEST_LIMIT)
+        self.assertEqual(report["twice"]["requests"], replay.REQUEST_LIMIT)
+        feed = report["live"]
+        self.assertTrue(feed["batched"])
+        self.assertTrue(feed["matches_full_load"])
+        self.assertTrue(all(item["matches_full_load"] for item in feed["out_of_order"]))
+        self.assertEqual(feed["correction"]["id"], "h-1")
+        self.assertTrue(feed["correction"]["passed"])
+        self.assertTrue(any(event["answers_changed"] is None for event in feed["events"]))
+
+    def test_the_caps_are_announced_in_the_text(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            folder = synthetic(Path(scratch), questions=300, chats=200)
+            status, output = run_cli(str(folder), "--twice", "--live", "--no-color")
+        self.assertEqual(status, 0)
+        self.assertIn(f"Only the first {replay.REQUEST_LIMIT} requests in time order", output)
+        self.assertIn("Work cap reached", output)
+        self.assertNotIn("FAILED", output)
 
 
 if __name__ == "__main__":

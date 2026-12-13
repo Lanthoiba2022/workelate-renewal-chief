@@ -284,6 +284,23 @@ class OutboxTest(unittest.TestCase):
         self.assertEqual(outbox.held_count("org", "t2"), 1)
         self.assertEqual(outbox.held_count("other"), 1)
 
+    def test_settle_compares_raw_ids_the_way_a_draft_stores_them(self) -> None:
+        for org, task in (
+            ("org", "t" * (LABEL_LIMIT + 40)),
+            ("org\x1b[31m", "t1\x07‮"),
+            ("org", "t 1\r\nnext"),
+        ):
+            outbox = Outbox()
+            hold = self.draft(org=org, task=task)
+            note = self.draft(org=org, task=task, kind="owner_reminder", recipient="staff-a")
+            counts = outbox.settle(org, task, [hold, note])
+            self.assertEqual((counts["added"], counts["withdrawn"]), (2, 0), repr(task))
+            again = outbox.settle(org, task, [hold, note])
+            self.assertEqual((again["added"], again["kept"]), (0, 2), repr(task))
+            self.assertEqual(outbox.held_count(org, task), 2, repr(task))
+            self.assertEqual(outbox.settle(org, task, [hold])["withdrawn"], 1, repr(task))
+            self.assertEqual(outbox.held_count(org, task), 1, repr(task))
+
     def test_a_draft_is_made_safe_as_it_is_built(self) -> None:
         draft = self.draft(
             recipient="desk@supplier.example\x1b[2J",
