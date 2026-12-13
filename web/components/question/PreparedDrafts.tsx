@@ -1,8 +1,6 @@
 import type { Prepared } from "@/lib/types";
 
-import { SectionHeading } from "../ui";
-
-function DraftCard({
+function Draft({
   kind,
   to,
   subject,
@@ -16,22 +14,20 @@ function DraftCard({
   status: string;
 }) {
   return (
-    <article className="relative overflow-hidden rounded-xl border-2 border-dashed border-slate-400 bg-white">
-      <div className="flex items-center justify-between gap-2 border-b border-dashed border-slate-300 bg-slate-50 px-4 py-2">
-        <h3 className="text-sm font-semibold text-ink">{kind}</h3>
-        <span className="rounded bg-slate-800 px-2 py-0.5 text-[0.6875rem] font-bold tracking-wider text-white uppercase">
-          Draft — not sent
-        </span>
+    <article className="rounded-md border border-dashed border-slate-300">
+      <div className="flex items-center justify-between gap-2 border-b border-dashed border-slate-300 px-4 py-2">
+        <h3 className="text-sm font-medium text-ink">{kind}</h3>
+        <span className="text-xs font-medium text-ink-muted">Draft · not sent</span>
       </div>
-      <dl className="grid grid-cols-[4.5rem_1fr] gap-x-2 gap-y-1 px-4 pt-3 text-sm">
+      <dl className="grid grid-cols-[4rem_1fr] gap-x-2 gap-y-1 px-4 pt-3 text-sm">
         <dt className="text-ink-muted">To</dt>
         <dd className="font-mono text-[0.8125rem] break-all text-ink">{to}</dd>
         <dt className="text-ink-muted">Subject</dt>
-        <dd className="font-medium break-words text-ink">{subject}</dd>
+        <dd className="break-words text-ink">{subject}</dd>
         <dt className="text-ink-muted">Status</dt>
         <dd className="text-ink-soft">{status}</dd>
       </dl>
-      <pre className="m-4 mt-3 overflow-x-auto rounded-lg bg-slate-50 p-3 font-sans text-sm leading-relaxed whitespace-pre-wrap text-ink-soft ring-1 ring-line ring-inset">
+      <pre className="m-4 mt-3 overflow-x-auto rounded bg-slate-50 p-3 font-sans text-sm leading-relaxed whitespace-pre-wrap text-ink-soft">
         {body}
       </pre>
     </article>
@@ -39,17 +35,12 @@ function DraftCard({
 }
 
 /** The internal reminder and the supplier draft, prepared for a person to review. */
-export function PreparedPanel({ prepared }: { prepared: Prepared }) {
+export function PreparedDrafts({ prepared }: { prepared: Prepared }) {
   return (
-    <section aria-labelledby="prepared-heading" className="panel p-5">
-      <SectionHeading id="prepared-heading" eyebrow="For a person to review" title="Prepared for review">
-        <span className="rounded-full bg-slate-800 px-3 py-1 text-xs font-semibold text-white">
-          Simulated: nothing is sent
-        </span>
-      </SectionHeading>
-      <p className="mb-4 text-sm text-ink-muted">{prepared.note}</p>
+    <div className="space-y-3">
+      <p className="text-sm text-ink-muted">{prepared.note}</p>
       <div className="grid gap-4 lg:grid-cols-2">
-        <DraftCard
+        <Draft
           kind="Internal reminder"
           to={prepared.reminder.to}
           subject={prepared.reminder.subject}
@@ -57,16 +48,16 @@ export function PreparedPanel({ prepared }: { prepared: Prepared }) {
           status={prepared.reminder.status}
         />
         {prepared.supplier_draft ? (
-          <DraftCard
-            kind="Supplier draft (capacity only)"
+          <Draft
+            kind="Supplier request (capacity only)"
             to={prepared.supplier_draft.to}
             subject={prepared.supplier_draft.subject}
             body={prepared.supplier_draft.body}
             status={prepared.supplier_draft.status}
           />
         ) : (
-          <article className="rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 p-4">
-            <h3 className="text-sm font-semibold text-ink">Supplier draft</h3>
+          <article className="rounded-md border border-dashed border-slate-300 p-4">
+            <h3 className="text-sm font-medium text-ink">Supplier request</h3>
             <p className="mt-2 text-sm text-ink-soft">
               {prepared.supplier_draft_withheld
                 ? `Withheld: ${prepared.supplier_draft_withheld}`
@@ -75,6 +66,6 @@ export function PreparedPanel({ prepared }: { prepared: Prepared }) {
           </article>
         )}
       </div>
-    </section>
+    </div>
   );
 }

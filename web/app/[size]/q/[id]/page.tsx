@@ -2,16 +2,16 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
+import { AnswerCard } from "@/components/question/AnswerCard";
 import { BusesPanel } from "@/components/question/BusesPanel";
 import { CheckerAnswer } from "@/components/question/CheckerAnswer";
-import { EvidencePanel } from "@/components/question/EvidencePanel";
-import { NextStepPanel } from "@/components/question/NextStepPanel";
-import { PreparedPanel } from "@/components/question/PreparedPanel";
+import { EvidenceList } from "@/components/question/EvidenceList";
+import { PreparedDrafts } from "@/components/question/PreparedDrafts";
 import { PricePanel } from "@/components/question/PricePanel";
 import { QuestionHeader } from "@/components/question/QuestionHeader";
 import { RefusalCard } from "@/components/question/RefusalCard";
-import { SetAsidePanel } from "@/components/question/SetAsidePanel";
-import { VerdictBanner } from "@/components/question/VerdictBanner";
+import { SetAsideList, TemptingMistakeNote } from "@/components/question/SetAside";
+import { Disclosure } from "@/components/ui";
 import { getExplain } from "@/lib/server/data";
 import { isValidId, parseSize } from "@/lib/sizes";
 import { isGranted } from "@/lib/types";
@@ -23,6 +23,10 @@ interface PageProps {
 export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
   const { size, id } = await params;
   return { title: parseSize(size) && isValidId(id) ? `Question ${id}` : "Not found" };
+}
+
+function count(n: number, noun: string): string {
+  return `${n} ${noun}${n === 1 ? "" : "s"}`;
 }
 
 export default async function QuestionPage({ params }: PageProps) {
@@ -37,43 +41,41 @@ export default async function QuestionPage({ params }: PageProps) {
     return <RefusalCard size={size} data={data} />;
   }
 
+  const mistake = data.set_aside.tempting_mistake;
+
   return (
     <div className="space-y-6">
       <QuestionHeader size={size} data={data} />
-      <VerdictBanner data={data} />
+      <AnswerCard data={data} />
 
-      <div>
-        <p className="mb-2 flex items-center gap-2 text-xs font-medium text-ink-muted">
-          <span aria-hidden="true" className="h-px flex-1 bg-line" />
-          Two separate decisions: holding the buses commits to no price, and no price is agreed here
-          <span aria-hidden="true" className="h-px flex-1 bg-line" />
-        </p>
-        <div className="grid items-start gap-6 lg:grid-cols-2">
-          <BusesPanel buses={data.buses} verdict={data.verdict} />
-          <PricePanel price={data.price} />
-        </div>
+      <div className="grid items-start gap-6 lg:grid-cols-2">
+        <BusesPanel buses={data.buses} verdict={data.verdict} />
+        <PricePanel price={data.price} />
       </div>
 
-      <NextStepPanel next={data.next} />
-      <EvidencePanel evidence={data.evidence} />
-      <SetAsidePanel setAside={data.set_aside} />
-      <PreparedPanel prepared={data.prepared} />
-      <CheckerAnswer answer={data.answer} />
+      {mistake ? <TemptingMistakeNote mistake={mistake} /> : null}
 
-      <div className="flex flex-wrap gap-3">
-        <Link
-          href={`/${size}/replay/${data.question.task.id}`}
-          className="rounded-md bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-strong"
-        >
-          Replay this renewal through the afternoon →
-        </Link>
-        <Link
-          href={`/${size}`}
-          className="rounded-md bg-white px-4 py-2 text-sm font-semibold text-brand ring-1 ring-line hover:bg-slate-50"
-        >
-          Back to all renewals
-        </Link>
-      </div>
+      <section aria-labelledby="details-heading" className="panel px-6 py-2">
+        <h2 id="details-heading" className="sr-only">
+          Details
+        </h2>
+        <Disclosure title="Evidence" hint={`${count(data.evidence.length, "record")} behind this answer`}>
+          <EvidenceList evidence={data.evidence} />
+        </Disclosure>
+        <Disclosure title="Set aside" hint={`${count(data.set_aside.total, "record")} not counted, with reasons`}>
+          <SetAsideList setAside={data.set_aside} />
+        </Disclosure>
+        <Disclosure title="Drafts for review" hint="Simulated, not sent">
+          <PreparedDrafts prepared={data.prepared} />
+        </Disclosure>
+        <Disclosure title="Checker answer" hint="The five groups as printed">
+          <CheckerAnswer answer={data.answer} />
+        </Disclosure>
+      </section>
+
+      <Link href={`/${size}/replay/${data.question.task.id}`} className="btn-quiet">
+        Replay this renewal through the afternoon →
+      </Link>
     </div>
   );
 }
