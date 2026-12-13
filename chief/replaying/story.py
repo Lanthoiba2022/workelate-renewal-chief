@@ -455,6 +455,7 @@ def _reminder_view(scene: Scene) -> Dict[str, Any]:
     return {
         "simulated": True,
         "proposal": step["reminder"],
+        "proposal_label": _proposal(scene),
         "ring": step["ring"],
         "ledger": step["ledger"],
         "effect": scene.effect,
