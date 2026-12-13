@@ -1,3 +1,5 @@
+> **Solution walkthrough (slides):** [Chief presentation](https://docs.google.com/presentation/d/1sa4wE-vYprecxIgDVw0xanEHI_iD8YfC6icBgBAmoHM/edit?usp=sharing)
+
 # Chief · Are the 12 buses booked?
 
 An offline decision tool for the WorkElate renewal challenge. For each question it reads
