@@ -122,6 +122,19 @@ def build_parser(command: Optional[str] = None) -> argparse.ArgumentParser:
     return parser
 
 
+# Error text can quote record values; keep the line short enough to read.
+_ERROR_LIMIT = 300
+
+
+def _one_line(detail: str) -> str:
+    """Return ``detail`` on one line, shortened to ``_ERROR_LIMIT`` characters."""
+    text = " ".join(detail.split())
+    if len(text) <= _ERROR_LIMIT:
+        return text
+    hidden = len(text) - _ERROR_LIMIT
+    return f"{text[:_ERROR_LIMIT]}... ({hidden} more characters)"
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     """Run the command line and return the process exit status."""
     arguments = sys.argv[1:] if argv is None else list(argv)
@@ -129,7 +142,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     try:
         return args.handler(args)
     except DataError as error:
-        print(f"chief: error: {error}", file=sys.stderr)
+        print(f"chief: error: {_one_line(str(error))}", file=sys.stderr)
     except BrokenPipeError:
         # The reader went away (for example ``| head``). Point stdout at the
         # null device so the interpreter's exit-time flush stays quiet.
@@ -139,5 +152,5 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         detail = error.strerror or str(error)
         if error.filename is not None:
             detail = f"{detail}: {error.filename}"
-        print(f"chief: error: {detail}", file=sys.stderr)
+        print(f"chief: error: {_one_line(detail)}", file=sys.stderr)
     return EXIT_USAGE

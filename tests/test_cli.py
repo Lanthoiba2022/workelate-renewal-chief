@@ -304,7 +304,6 @@ class UserErrorTests(FolderCase):
         self.assertUserError(result, "mail.jsonl:2")
         self.assertTrue(result[2].rstrip("\n").isprintable())
 
-    @unittest.expectedFailure  # a bad stamp or reused id is echoed whole, however long it is
     def test_error_text_from_a_record_is_length_capped(self) -> None:
         huge = "9" * 50000
         first = support.question(ist("14:00"), "q-" + huge)
