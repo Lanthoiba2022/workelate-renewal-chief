@@ -1,6 +1,6 @@
 # Team submission · Are the 12 buses booked?
 
-**Team** __________   **Members** __________
+**Team** Lanthoiba   **Members** 1
 
 ## How to reproduce the result
 
