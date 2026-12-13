@@ -1,4 +1,6 @@
-> **Solution walkthrough (slides):** [Chief presentation](https://docs.google.com/presentation/d/1sa4wE-vYprecxIgDVw0xanEHI_iD8YfC6icBgBAmoHM/edit?usp=sharing)
+> **Solution walkthrough (slides):** [Chief presentation](https://docs.google.com/presentation/d/1sa4wE-vYprecxIgDVw0xanEHI_iD8YfC6icBgBAmoHM/edit?usp=sharing) 
+
+> **Demo Video:** https://youtu.be/jSY9sN0mFlg
 
 # Chief · Are the 12 buses booked?
 
