@@ -15,6 +15,8 @@ the report does not reveal that they exist.
 
 from __future__ import annotations
 
+import json
+
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
@@ -63,22 +65,24 @@ _CORRECTIONS: Mapping[str, Tuple[str, Mapping[str, str]]] = MappingProxyType(
 
 
 def read_records(folder: Path) -> List[Event]:
-    """Read every table of a folder as ``(table, record)`` pairs.
+    """Read every table of a folder as ``(table, record)`` pairs, in file order.
 
-    Should an id be repeated within a table and organisation, only its last
-    copy is kept, which is the state a full load ends in. Delivery order can
-    then be changed freely without changing which copy counts.
+    An identical repeat of a line is read once. Differing versions of one id
+    are all kept: the store decides between them by instant and content, never
+    by arrival, so feeding them in any order ends where a full load does.
     """
-    final: Dict[Tuple[str, str, str], Event] = {}
+    events: List[Event] = []
+    seen = set()
     for table in TABLES:
         path = Path(folder) / f"{table}.jsonl"
         if not path.is_file():
             raise DataError(f"missing data file: {path}")
         for _, record in read_jsonl(path):
-            key = (table, repr(record.get("org")), repr(record.get("id")))
-            final.pop(key, None)
-            final[key] = (table, record)
-    return list(final.values())
+            key = (table, json.dumps(record, sort_keys=True))
+            if key not in seen:
+                seen.add(key)
+                events.append((table, record))
+    return events
 
 
 def _split(

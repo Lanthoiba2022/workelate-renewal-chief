@@ -662,6 +662,24 @@ class ChangedDataTest(unittest.TestCase):
         shipped = replay.timeline(ENGINE, replay.select(ENGINE))
         self.assertEqual(json.dumps(report["stops"]), json.dumps(shipped))
 
+    def test_conflicting_versions_of_a_record_converge_on_the_full_load(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            folder = Path(scratch) / "renewal"
+            shutil.copytree(FOLDER, folder)
+            path = folder / "handoffs.jsonl"
+            rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+            original = next(row for row in rows if row["id"] == ACCEPTED_HANDOFF)
+            # Same id and instant, conflicting status: the store, not arrival
+            # order, must decide which version counts.
+            rows.insert(rows.index(original), dict(original, status="proposed"))
+            path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+            engine = Engine.from_folder(folder)
+            records = replay.read_records(folder)
+            report = replay.build_report(engine, replay.select(engine), twice=True, records=records)
+        self.assertEqual(len(records), len(RECORDS) + 1)
+        self.assertTrue(report["live"]["matches_full_load"])
+        self.assertTrue(report["ok"])
+
 
 class CommandLineTest(unittest.TestCase):
     def test_the_registrar_adds_one_subcommand_with_a_handler(self) -> None:
