@@ -14,10 +14,16 @@ import unicodedata
 from datetime import datetime, timedelta
 from typing import Any, Optional
 
+# One epoch and one day length for the whole package: India time here must
+# never drift from the parser's.
+from chief.timeutil import _EPOCH as EPOCH
+from chief.timeutil import _SECONDS_PER_DAY as SECONDS_PER_DAY
 from chief.timeutil import IST_OFFSET_SECONDS
 
 __all__ = [
     "DEFAULT_LIMIT",
+    "EPOCH",
+    "SECONDS_PER_DAY",
     "clean",
     "has_control",
     "group_indian",
@@ -55,8 +61,6 @@ _UNSAFE_CLASSES = frozenset(("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"))
 # rest vanish, so a word cannot be disguised by an invisible mark inside it.
 _BREAKS = frozenset("\t\n\r\x0b\x0c\x1c\x1d\x1e\x1f\x85\u2028\u2029")
 
-_EPOCH = datetime(1970, 1, 1)
-_SECONDS_PER_DAY = 24 * 3600
 _WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
@@ -145,12 +149,12 @@ def percent(bps: int) -> str:
 
 
 def _india(epoch: int) -> datetime:
-    return _EPOCH + timedelta(seconds=epoch + IST_OFFSET_SECONDS)
+    return EPOCH + timedelta(seconds=epoch + IST_OFFSET_SECONDS)
 
 
 def ist_clock(epoch: int) -> str:
     """Render an instant as an India clock time, for example ``4:12 pm``."""
-    seconds = (epoch + IST_OFFSET_SECONDS) % _SECONDS_PER_DAY
+    seconds = (epoch + IST_OFFSET_SECONDS) % SECONDS_PER_DAY
     hour, minute = seconds // 3600, seconds % 3600 // 60
     return f"{hour % 12 or 12}:{minute:02d} {'am' if hour < 12 else 'pm'}"
 
@@ -167,9 +171,12 @@ def ist_day(epoch: int) -> str:
 def ist_when(epoch: int, reference: Optional[int] = None) -> str:
     """Render an instant for a reader standing at ``reference``.
 
-    The clock time alone when both fall on the same India day, because the day
-    is then obvious; otherwise the day is spelled out so that yesterday's
-    3:30 pm is never mistaken for today's.
+    Three forms, all in India time: the clock time alone when both fall on
+    the same India day (``4:12 pm``), because the day is then obvious; the
+    clock time with weekday and date otherwise (``3:30 pm on Sun 13 Dec
+    2026``), so that yesterday's 3:30 pm is never mistaken for today's. The
+    year is always part of the date, so an instant in another year reads
+    unambiguously too. Without a reference the long form is used.
     """
     if reference is not None and _india(epoch).date() == _india(reference).date():
         return ist_clock(epoch)

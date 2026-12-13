@@ -5,19 +5,23 @@ responsible, which may cite figures, and, only when a hold request is the
 proposed action, a message to the supplier's booking desk.
 
 The supplier message is assembled from an allow-list: the lot, the booking
-desk and the sender's name. It is then checked against everything the answer
-and its evidence know, and is withheld if a figure, an identifier, an
-officer's name or any approval wording is found in it. The check is separate
-from the wording on purpose, so a later change to the wording cannot leak
-what the template never meant to say.
+desk and the sender's name. Each of the three must have a plain shape (a
+short code, one mailbox, a name in plain ASCII letters) and is screened like
+the rest of the text. The finished message is then checked against
+everything the answer and its evidence know, and is withheld if a figure, an
+identifier, an officer's name or any approval or pause wording is found in
+it. The check is separate from the wording on purpose, so a later change to
+the wording cannot leak what the template never meant to say.
 """
 
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import asdict, dataclass
+from itertools import chain
 from types import MappingProxyType
-from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Set, Tuple
 
 from chief import rules
 from chief.textsafe import (
@@ -30,7 +34,9 @@ from chief.textsafe import (
     percent,
     span,
 )
+from chief.records import CHAT_TABLE
 from chief.timeutil import parse_instant
+from chief.wording import record_ref
 
 __all__ = [
     "DRAFT_STATUS",
@@ -55,26 +61,52 @@ _NAME_LIMIT = 80
 _ID_LIMIT = 64
 _TITLE_LIMIT = 120
 _LINE_LIMIT = 600
-_MAX_LOT = 64
+# Instruction text is compared whole, so it is read far past any display limit.
+_INSTRUCTION_SCAN = 10_000
+
+# The three allow-listed values, each as a full match with bounded quantifiers
+# only (linear time). A lot is a short code of ASCII letters and digits joined
+# by hyphens, dots or slashes: a comma, a space or anything longer could carry
+# a figure or a note. A desk is one plain mailbox, with no display name, no
+# comment and no second address. A signer is plain ASCII words, so look-alike
+# letters, numerals of other scripts and digits are all refused at once.
+_LOT_SHAPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9./-]{0,31}")
+_DESK_SHAPE = re.compile(r"[A-Za-z0-9._+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){1,8}")
+_SIGNER_SHAPE = re.compile(r"[A-Za-z][A-Za-z .'-]{0,59}")
 _MAX_ADDRESS = 254
-# Characters that would let a recipient field carry a second address or a
-# display name instead of the one desk the agreement names.
-_ADDRESS_BREAKERS = frozenset("<>()[]{},;:\"'\\|")
-_NAME_PUNCTUATION = frozenset(" .'-")
+
 # Short fragments match by accident; a name part or an identifier has to be
 # at least this long before its presence in a draft means anything.
 _MIN_WORD = 3
 _MIN_IDENTIFIER = 4
 _MIN_QUOTE = 12
+# Single digits are everywhere (revision 2, lot N1); from two digits on, a
+# number the answer holds is treated as an internal figure.
+_MIN_FIGURE = 10
 
-# Wording that could only be describing money, limits or approvals.
+# Wording that could only be describing money, limits, approvals or a pause.
 _FORBIDDEN_WORDS = frozenset(
     "inr rs rupee rupees lakh lakhs crore crores percent percentage bps "
-    "limit limits ceiling budget policy approve approved approval approvals "
-    "cleared clearance exception signoff signoffs finance vp audit paused "
-    "internal".split()
+    "limit limits ceiling budget max maximum policy approve approved approval "
+    "approvals cleared clearance exception signoff signoffs finance vp officer "
+    "officers audit pause paused pausing internal".split()
 )
 _FORBIDDEN_MARKS = ("%", "\u20b9", "sign-off", "sign off", "basis point", "per cent")
+# Numbers spelled out. The long words are found even inside other words
+# ("Fiftyfivelakh"); the short ones only standing alone, because they hide in
+# ordinary names ("Leighton" holds "eight", "Tenzin" holds "ten").
+_NUMBER_STEMS = (
+    "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen",
+    "eighteen", "nineteen", "twenty", "thirty", "forty", "fifty", "sixty",
+    "seventy", "eighty", "ninety", "hundred", "thousand", "lakh", "crore",
+    "million", "billion",
+)
+_NUMBER_WORDS = frozenset("zero one two three four five six seven eight nine ten".split())
+# In a signer's name even a run-together word is searched, since an invisible
+# mark between two words is dropped when the name is cleaned. Only the longer
+# forbidden words are searched this way; short ones hide in ordinary names.
+_NAME_SEARCH_FROM = 5
+_NAME_STEMS = tuple(sorted(word for word in _FORBIDDEN_WORDS if len(word) >= _NAME_SEARCH_FROM))
 
 # Where the answer and its evidence hold identifiers. Listed by field, not
 # swept up by type, because plain vocabulary such as "keep" or "open" sits in
@@ -105,6 +137,7 @@ _FACT_IDS: Tuple[Tuple[str, str], ...] = (
 # Single quantifiers over one character class each: linear time.
 _WORDS = re.compile(r"[a-z]+")
 _DIGIT = re.compile(r"[0-9]")
+_DIGIT_RUN = re.compile(r"[0-9]+")
 
 _SUBJECTS: Mapping[str, str] = MappingProxyType(
     {
@@ -198,8 +231,10 @@ def supplier_draft(
     the agreement's lot and booking desk and the current owner's name from
     ``names`` (staff id to name), and nothing else from any record. Its body
     opens with the exact words a valid reservation must open with. Raises
-    :class:`DraftError` when the lot or desk cannot be used as they stand and
-    :class:`DraftLeak` when the finished text fails :func:`check_supplier_draft`.
+    :class:`DraftError` when the lot or desk is not of a plain shape, and
+    :class:`DraftLeak` when the finished text fails :func:`check_supplier_draft`,
+    which includes a lot or desk carrying internal detail. Either way the
+    message is fixed wording that never repeats the value.
     """
     if _group(answer, _NEXT).get("action") != rules.REQUEST_HOLD:
         return None
@@ -231,53 +266,59 @@ def _lot(value: Any) -> str:
     """The lot exactly as the agreement gives it, or refuse.
 
     The code cannot be tidied: a reservation counts only with the exact lot,
-    so a code that is not safe to print means no draft at all.
+    so a code that is not a plain short code means no draft at all.
     """
-    if (
-        not isinstance(value, str)
-        or not 0 < len(value) <= _MAX_LOT
-        or has_control(value)
-        or any(char.isspace() for char in value)
-    ):
+    if not isinstance(value, str) or _LOT_SHAPE.fullmatch(value) is None:
         raise DraftError("the lot code cannot be written safely")
     return value
 
 
 def _desk(value: Any) -> str:
-    """The booking desk as one plain address, or refuse."""
+    """The booking desk as one plain mailbox, or refuse."""
     if (
         not isinstance(value, str)
-        or not 3 <= len(value) <= _MAX_ADDRESS
-        or value.count("@") != 1
-        or value.startswith("@")
-        or value.endswith("@")
-        or has_control(value)
-        or any(char.isspace() or char in _ADDRESS_BREAKERS for char in value)
+        or len(value) > _MAX_ADDRESS
+        or _DESK_SHAPE.fullmatch(value) is None
     ):
         raise DraftError("the booking desk is not one plain address")
     return value
 
 
+def _fold(text: Any) -> str:
+    """Record text cleaned and folded to its compatibility form (NFKC).
+
+    Folding turns full-width and other styled letters and digits into their
+    plain forms, so ``Ｌｉｍｉｔ`` is read as ``Limit`` by every check below.
+    """
+    return " ".join(unicodedata.normalize("NFKC", clean(text, _NAME_LIMIT)).split())
+
+
 def _signature(name: Optional[str]) -> str:
-    """The sender's name if it reads as a name, else a neutral signature."""
-    cleaned = clean(name, _NAME_LIMIT)
-    if not cleaned or not _is_name(cleaned) or _forbidden_wording(cleaned) is not None:
-        return NEUTRAL_SIGNATURE
-    return cleaned
+    """The sender's name if it reads as a plain name, else a neutral signature."""
+    return _plain_name(name) or NEUTRAL_SIGNATURE
 
 
-def _is_name(text: str) -> bool:
-    return all(char.isalpha() or char in _NAME_PUNCTUATION for char in text)
+def _plain_name(name: Any) -> str:
+    """``name`` as plain ASCII words, or ``""`` when it cannot be trusted."""
+    folded = _fold(name)
+    if _SIGNER_SHAPE.fullmatch(folded) is None or _forbidden_wording(folded) is not None:
+        return ""
+    lowered = folded.lower()
+    return "" if any(stem in lowered for stem in _NAME_STEMS) else folded
 
 
-def _forbidden_wording(text: str) -> Optional[str]:
-    """Name the first money, limit or approval wording in ``text``, if any."""
-    lowered = text.lower()
-    for mark in _FORBIDDEN_MARKS:
+def _forbidden_wording(text: str, small_numbers: bool = True) -> Optional[str]:
+    """Name the first money, limit, approval or number wording in ``text``.
+
+    ``small_numbers`` also refuses "one" to "ten" standing alone. Prose and
+    names may not hold them; a lot or a mail domain may ("fleet-one").
+    """
+    lowered = unicodedata.normalize("NFKC", text).lower()
+    for mark in _FORBIDDEN_MARKS + _NUMBER_STEMS:
         if mark in lowered:
             return mark
     for word in _WORDS.findall(lowered):
-        if word in _FORBIDDEN_WORDS:
+        if word in _FORBIDDEN_WORDS or (small_numbers and word in _NUMBER_WORDS):
             return word
     return None
 
@@ -288,10 +329,12 @@ def check_supplier_draft(
     """Raise :class:`DraftLeak` unless ``draft`` is safe to show a supplier.
 
     The draft must go to the agreement's desk and open with the exact hold
-    words. Beyond the lot code it may hold no digit at all, which rules out
-    every amount, rate, limit, time and identifier at once; it may not name
-    anyone in ``names`` other than its own signer; and it may not use money,
-    limit or approval wording or repeat the VP's instruction. The error says
+    words, in plain ASCII text. The lot and the desk must have a plain shape
+    and carry no internal figure, identifier, name or approval wording. Beyond
+    the lot code the text may hold no digit at all, which rules out every
+    amount, rate, limit, time and identifier at once; it may not name anyone
+    in ``names`` other than its own signer; and it may not use money, limit,
+    approval or pause wording or repeat the VP's instruction. The error says
     what kind of thing was found, never the thing itself.
     """
     contract = _group(answer, _AGREEMENT)
@@ -299,6 +342,7 @@ def check_supplier_draft(
     if not isinstance(lot, str) or not lot or not isinstance(desk, str):
         raise DraftLeak("there is no agreement to check the draft against")
     _check_envelope(draft, lot, desk)
+    _check_allow_list(lot, desk, answer, facts, names, draft.sender_name)
     residue = _residue(draft, lot)
     if _forbidden_wording(residue) or _forbidden_wording(draft.sender_name):
         raise DraftLeak("the draft uses money, limit or approval wording")
@@ -309,10 +353,10 @@ def check_supplier_draft(
 def _residue(draft: SupplierDraft, lot: str) -> str:
     """The draft's words without its signature and without the lot code.
 
-    Those are the two allow-listed values a draft may repeat, so what is left
-    is checked in full. The lot is dropped only where it stands as a word of
-    its own: removing it from inside other words could split a forbidden word
-    in two and hide it.
+    Those are the two allow-listed values a draft may repeat, and both are
+    screened on their own, so what is left is checked in full. The lot is
+    dropped only where it stands as a word of its own: removing it from
+    inside other words could split a forbidden word in two and hide it.
     """
     text = _without_signature(f"{draft.subject}\n{draft.body}", draft.sender_name)
     return " ".join(word for word in text.split() if word != lot)
@@ -330,8 +374,62 @@ def _check_envelope(draft: SupplierDraft, lot: str, desk: str) -> None:
         draft.body.replace("\n", " ")
     ):
         raise DraftLeak("the draft contains control characters")
-    if not _is_name(draft.sender_name):
+    if not all(field.isascii() for field in one_line + (draft.body,)):
+        raise DraftLeak("the draft contains characters outside plain text")
+    if _plain_name(draft.sender_name) != draft.sender_name:
         raise DraftLeak("the signature is not a plain name")
+
+
+def _check_allow_list(
+    lot: str,
+    desk: str,
+    answer: Answer,
+    facts: Facts,
+    names: Mapping[str, str],
+    signer: str,
+) -> None:
+    """Screen the lot and the desk, which the residue check never sees."""
+    if _LOT_SHAPE.fullmatch(lot) is None:
+        raise DraftLeak("the lot code is not a plain code")
+    if len(desk) > _MAX_ADDRESS or _DESK_SHAPE.fullmatch(desk) is None:
+        raise DraftLeak("the booking desk is not one plain address")
+    if _internal_detail(lot, answer, facts, names, signer):
+        raise DraftLeak("the lot code carries internal detail")
+    if _internal_detail(desk, answer, facts, names, signer):
+        raise DraftLeak("the booking desk carries internal detail")
+
+
+def _internal_detail(
+    value: str, answer: Answer, facts: Facts, names: Mapping[str, str], signer: str
+) -> bool:
+    """Whether a short allow-listed value holds anything that must stay internal.
+
+    The supplier's own address is not internal: the desk may well share it.
+    """
+    lowered = value.lower()
+    if _forbidden_wording(value, small_numbers=False) is not None:
+        return True
+    figures = _figures(answer, facts)
+    if any(int(run) in figures for run in _DIGIT_RUN.findall(value)):
+        return True
+    supplier = _group(facts, _PRICE).get("supplier")
+    for identifier in _private_identifiers(answer, facts):
+        if identifier != supplier and len(identifier) >= _MIN_IDENTIFIER:
+            if identifier.lower() in lowered:
+                return True
+    return _names_someone(set(_WORDS.findall(lowered)), lowered, names, signer)
+
+
+def _names_someone(words: Set[str], lowered: str, names: Mapping[str, str], signer: str) -> bool:
+    """Whether ``words`` name anyone in ``names`` other than ``signer``."""
+    for name in names.values():
+        person = _fold(name).lower()
+        if not person or person == signer.lower():
+            continue
+        parts = [part for part in _WORDS.findall(person) if len(part) >= _MIN_WORD]
+        if parts and (person in lowered or any(part in words for part in parts)):
+            return True
+    return False
 
 
 def _without_signature(text: str, signature: str) -> str:
@@ -352,12 +450,16 @@ def _numbers(value: Any) -> Iterator[int]:
         yield value
 
 
+def _figures(answer: Answer, facts: Facts) -> Set[int]:
+    """Every number of the answer and its evidence big enough to mean something."""
+    every = (abs(figure) for figure in chain(_numbers(answer), _numbers(facts)))
+    return {figure for figure in every if figure >= _MIN_FIGURE}
+
+
 def _check_figures(residue: str, answer: Answer, facts: Facts) -> None:
-    figures = sorted(set(_numbers(answer)) | set(_numbers(facts)))
-    for figure in figures:
-        size = abs(figure)
+    for size in sorted(_figures(answer, facts)):
         spellings = (str(size), group_indian(size), group_western(size), percent(size))
-        if size >= 10 and any(spelling in residue for spelling in spellings):
+        if any(spelling in residue for spelling in spellings):
             raise DraftLeak("the draft contains an internal figure")
     if _DIGIT.search(residue) is not None:
         raise DraftLeak("the draft contains digits outside the lot code")
@@ -388,18 +490,13 @@ def _check_private_text(
     names: Mapping[str, str],
 ) -> None:
     lowered = " ".join(residue.lower().split())
-    words = set(_WORDS.findall(lowered))
     for identifier in _private_identifiers(answer, facts):
         if len(identifier) >= _MIN_IDENTIFIER and identifier.lower() in lowered:
             raise DraftLeak("the draft contains an internal identifier")
-    for name in names.values():
-        person = clean(name, _NAME_LIMIT).lower()
-        if not person or person == draft.sender_name.lower():
-            continue
-        parts = [part for part in _WORDS.findall(person) if len(part) >= _MIN_WORD]
-        if person in lowered or any(part in words for part in parts):
-            raise DraftLeak("the draft names someone other than its sender")
-    quote = clean(_group(facts, _APPROVAL).get("instruction_text"), 10_000).lower()
+    if _names_someone(set(_WORDS.findall(lowered)), lowered, names, draft.sender_name):
+        raise DraftLeak("the draft names someone other than its sender")
+    instruction = _group(facts, _APPROVAL).get("instruction_text")
+    quote = clean(instruction, _INSTRUCTION_SCAN).lower()
     if len(quote) >= _MIN_QUOTE and quote in lowered:
         raise DraftLeak("the draft repeats an internal instruction")
 
@@ -456,8 +553,8 @@ def reminder_sentence(
     elif decision == rules.REPLACE:
         old = case.who(case.get(_NEXT, "reminder_owner"))
         text = (
-            f"Replace reminder {ledger}, which is set for {old}, with one for "
-            f"{owner}, to ring at {ring}. There is still only one reminder."
+            f"Update reminder {ledger}, which is set for {old}, so that it is for "
+            f"{owner} and rings at {ring}. There is still only one reminder."
         )
     elif decision == rules.CANCEL:
         return f"Cancel the open reminder {ledger}: it is no longer needed."
@@ -522,7 +619,7 @@ def _desk_line(case: _Case) -> str:
     cutoff = case.get(_AGREEMENT, "cutoff")
     left = case.minutes_until(cutoff)
     remaining = "" if left is None or left < 0 else f" ({span(left)} left)"
-    prefix = rules.hold_prefix(clean(case.get(_AGREEMENT, "lot"), _MAX_LOT))
+    prefix = rules.hold_prefix(clean(case.get(_AGREEMENT, "lot"), _ID_LIMIT))
     return (
         f"To count, a request must be delivered to {clean(case.get(_AGREEMENT, 'desk'))} "
         f"before {case.when(cutoff)}{remaining}, start with \"{prefix}\", and come "
@@ -586,7 +683,8 @@ def _note_review_price(case: _Case) -> List[str]:
 
 def _note_pause_contact(case: _Case) -> List[str]:
     return [
-        f"The VP has paused supplier contact (chat {case.ident(_APPROVAL, 'instruction')}). "
+        f"The VP has paused supplier contact "
+        f"({record_ref(CHAT_TABLE, case.ident(_APPROVAL, 'instruction'))}). "
         "No message goes to the supplier while the pause stands.",
         "Resolve the pause internally with the VP.",
         "The reservation is still open. " + _desk_line(case),

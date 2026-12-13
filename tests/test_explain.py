@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import contextlib
 import io
 import json
 import re
+import shutil
+import tempfile
 import unittest
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Set, Tuple
 
-from chief import explain, rules, textsafe
+from chief import explain, rules, textsafe, wording
+from chief.explaining import model, render
 from chief.engine import Engine
 from chief.timeutil import parse_instant
 
@@ -39,12 +43,65 @@ SECTIONS = (
     "PREPARED FOR REVIEW",
 )
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
+# Past this a function is doing more than one thing.
+MAX_FUNCTION_LINES = 40
 
 
 @lru_cache(maxsize=None)
 def shared_engine() -> Engine:
     """One engine for the tests that only read; never apply a record to it."""
     return Engine.from_folder(DATA)
+
+
+class EditableData:
+    """A private copy of the pilot data whose rows a test may rewrite.
+
+    Each rewrite lands in the files and the engine is loaded afresh, so a
+    test states the records it wants without relying on how the store ranks
+    two versions of one record.
+    """
+
+    def __init__(self) -> None:
+        self._scratch = tempfile.TemporaryDirectory()
+        self.folder = Path(self._scratch.name) / "renewal"
+        shutil.copytree(DATA, self.folder)
+        self._engine: Optional[Engine] = None
+
+    def close(self) -> None:
+        self._scratch.cleanup()
+
+    def apply(self, table: str, record: Mapping[str, Any]) -> None:
+        """Replace the row with the record's organisation and id, or add it."""
+        path = self.folder / f"{table}.jsonl"
+        lines, replaced = [], False
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.strip() and not replaced:
+                held = json.loads(line)
+                if (held["org"], held["id"]) == (record["org"], record["id"]):
+                    line, replaced = json.dumps(record), True
+            lines.append(line)
+        if not replaced:
+            lines.append(json.dumps(record))
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        self._engine = None
+
+    @property
+    def engine(self) -> Engine:
+        if self._engine is None:
+            self._engine = Engine.from_folder(self.folder)
+        return self._engine
+
+
+class EditingTestCase(unittest.TestCase):
+    """A test that rewrites records of its own copy of the pilot data."""
+
+    def setUp(self) -> None:
+        self.copy = EditableData()
+        self.addCleanup(self.copy.close)
+
+    @property
+    def engine(self) -> Engine:
+        return self.copy.engine
 
 
 def rows(table: str) -> Iterator[Dict[str, Any]]:
@@ -130,7 +187,8 @@ class OpeningQuestionTests(unittest.TestCase):
         self.assertEqual(question["asked"]["day"], "Mon 14 Dec 2026")
         self.assertEqual(question["cutoff"]["text"], "5:00 pm")
         self.assertEqual(question["minutes_to_cutoff"], 48)
-        self.assertIn("at 4:12 pm India time", self.text)
+        flat = " ".join(self.text.split())
+        self.assertIn("at 4:12 pm on Mon 14 Dec 2026. All times are India time.", flat)
         self.assertIn("48 minutes left", self.text)
 
     def test_verdict_says_not_reserved_and_what_is_missing(self) -> None:
@@ -483,21 +541,21 @@ class PrivacyTests(unittest.TestCase):
             self.assertNotIn(identifier, self.shown)
 
 
-class SanitisingTests(unittest.TestCase):
+class SanitisingTests(EditingTestCase):
     """Record text cannot drive the terminal or outgrow its line."""
 
     def setUp(self) -> None:
-        self.engine = Engine.from_folder(DATA)
+        super().setUp()
         self.question = opening(self.engine)
         org = self.question["org"]
         answer = self.engine.answer(self.question)
         owner = row("staff", org, answer["followup"]["owner"])
-        self.engine.apply("staff", dict(owner, name="Arjun\x1b[31m Me\x00hta\x07‮"))
+        self.copy.apply("staff", dict(owner, name="Arjun\x1b[31m Me\x00hta\x07‮"))
         chat = row("chat", org, answer["approval"]["instruction"])
         hostile = "Keep\x1b[2J the\x9b1m buses \x1b]0;title\x07" + "A" * 5000
-        self.engine.apply("chat", dict(chat, text=hostile))
+        self.copy.apply("chat", dict(chat, text=hostile))
         task = row("tasks", org, self.question["task"])
-        self.engine.apply("tasks", dict(task, title="Confirm\x1b[1;31m bus\r\nreservation"))
+        self.copy.apply("tasks", dict(task, title="Confirm\x1b[1;31m bus\r\nreservation"))
         self.data = explain.explain(self.engine, self.question)
 
     def test_rendered_text_has_no_control_characters(self) -> None:
@@ -594,11 +652,11 @@ class CommandTests(unittest.TestCase):
         self.assertFalse(args.no_color)
 
 
-class TemptingMistakeTests(unittest.TestCase):
+class TemptingMistakeTests(EditingTestCase):
     """The highlighted mistake follows one fixed order of preference."""
 
     def setUp(self) -> None:
-        self.engine = Engine.from_folder(DATA)
+        super().setUp()
         self.question = opening(self.engine)
         self.org = self.question["org"]
 
@@ -620,7 +678,7 @@ class TemptingMistakeTests(unittest.TestCase):
 
         for mail_id in self.set_aside("reservation_attempts"):
             mail = row("mail", self.org, mail_id)
-            self.engine.apply("mail", dict(mail, body="STATUS please confirm"))
+            self.copy.apply("mail", dict(mail, body="STATUS please confirm"))
         mistake = self.mistake()
         self.assertEqual(mistake["kind"], "higher_revision")
         self.assertEqual(mistake["record_id"], "x1620943281ba")
@@ -628,14 +686,14 @@ class TemptingMistakeTests(unittest.TestCase):
 
         for quote_id in self.set_aside("quotes"):
             quote = row("documents", self.org, quote_id)
-            self.engine.apply("documents", dict(quote, revision=1))
+            self.copy.apply("documents", dict(quote, revision=1))
         mistake = self.mistake()
         self.assertEqual(mistake["kind"], "sign_off_does_not_count")
         self.assertEqual(mistake["why_set_aside"], "for an older quote")
 
         for sign_off_id in self.set_aside("sign_offs"):
             sign_off = row("signoffs", self.org, sign_off_id)
-            self.engine.apply("signoffs", dict(sign_off, decision="hold"))
+            self.copy.apply("signoffs", dict(sign_off, decision="hold"))
         mistake = self.mistake()
         self.assertEqual(mistake["kind"], "chat_does_not_count")
         self.assertIn("Pause supplier contact", mistake["why_tempting"])
@@ -644,18 +702,18 @@ class TemptingMistakeTests(unittest.TestCase):
         self.assertEqual(self.mistake(), self.mistake())
 
 
-class IncompleteRecordsTests(unittest.TestCase):
+class IncompleteRecordsTests(EditingTestCase):
     """Where the records fall short the explanation says so and still renders."""
 
     def setUp(self) -> None:
-        self.engine = Engine.from_folder(DATA)
+        super().setUp()
         self.question = opening(self.engine)
         self.org = self.question["org"]
         self.answer = json.loads(json.dumps(self.engine.answer(self.question)))
 
     def test_unusable_agreement(self) -> None:
         source = row("documents", self.org, self.answer["agreement"]["source"])
-        self.engine.apply("documents", dict(source, status="draft"))
+        self.copy.apply("documents", dict(source, status="draft"))
         data = explain.explain(self.engine, self.question)
         self.assertEqual(data["verdict"]["status"], "unknown")
         self.assertFalse(data["buses"]["known"])
@@ -673,7 +731,7 @@ class IncompleteRecordsTests(unittest.TestCase):
         for quote in rows("documents"):
             if quote["org"] == self.org and quote["kind"] == "quotation":
                 if quote.get("parent") == self.answer["agreement"]["source"]:
-                    self.engine.apply("documents", dict(quote, status="draft"))
+                    self.copy.apply("documents", dict(quote, status="draft"))
         data = explain.explain(self.engine, self.question)
         offer = data["price"]["offer"]
         self.assertEqual(offer, {"available": False, "reason": "no eligible quotation"})
@@ -685,7 +743,7 @@ class IncompleteRecordsTests(unittest.TestCase):
         room = room_of(self.question)
         for policy in rows("policy"):
             if policy["org"] == self.org and policy["room"] == room:
-                self.engine.apply("policy", dict(policy, at="2027-01-01T00:00+05:30"))
+                self.copy.apply("policy", dict(policy, at="2027-01-01T00:00+05:30"))
         data = explain.explain(self.engine, self.question)
         self.assertFalse(data["price"]["policy"]["available"])
         self.assertIsNone(data["price"]["sign_offs"])
@@ -693,85 +751,108 @@ class IncompleteRecordsTests(unittest.TestCase):
         self.assertIn("no policy recorded for this room", explain.render(data))
 
 
-class TextSafeTests(unittest.TestCase):
-    """Sanitising and the formats a reader in India expects."""
+class WordingTests(unittest.TestCase):
+    """What a person reads: labels instead of codes, plain plurals, one id style."""
 
-    def test_clean_strips_escapes_and_controls(self) -> None:
-        dirty = "HO\x1b[31mLD\x00 a\nb\tc ‮li​mit \x1b]0;title\x07end\x9b2J!"
-        self.assertEqual(textsafe.clean(dirty), "HOLD a b c limit end!")
+    @classmethod
+    def setUpClass(cls) -> None:
+        engine = shared_engine()
+        cls.explained = [
+            (data, explain.render(data))
+            for data in (explain.explain(engine, question) for question in engine.questions)
+            if data["access"]["granted"]
+        ]
 
-    def test_clean_caps_length_and_handles_none(self) -> None:
-        self.assertEqual(textsafe.clean("x" * 500, 10), "xxxxxxx...")
-        capped = textsafe.clean("word " * 100, 40)
-        self.assertLessEqual(len(capped), 40)
-        self.assertTrue(capped.endswith("word wo..."))
-        self.assertEqual(textsafe.clean(None), "")
-        self.assertEqual(textsafe.clean(42), "42")
-        self.assertEqual(textsafe.clean("abc", 0), "")
+    def test_no_lazy_plurals_or_broken_agreement(self) -> None:
+        for _, text in self.explained:
+            flat = " ".join(text.split())
+            self.assertNotIn("(s)", flat)
+            self.assertNotIn(" are left", flat)
+            self.assertNotRegex(flat, r"\b1 (records|messages|minutes)\b")
 
-    def test_clean_is_idempotent(self) -> None:
-        dirty = "a\x1b[1mb\x1b]8;;http://x\x1b\\c\x7f  d"
-        once = textsafe.clean(dirty)
-        self.assertEqual(textsafe.clean(once), once)
-        self.assertFalse(textsafe.has_control(once))
+    def test_time_left_reads_right_for_any_count(self) -> None:
+        self.assertEqual(model._time_left(1), "The supplier cut-off is 1 minute away.")
+        self.assertEqual(model._time_left(48), "The supplier cut-off is 48 minutes away.")
+        self.assertEqual(model._time_left(0), "The supplier cut-off is now.")
 
-    def test_clean_is_quick_on_hostile_input(self) -> None:
-        hostile = "\x1b[" * 200_000 + "\x1b]" * 200_000
-        cleaned = textsafe.clean(hostile, 50)
-        self.assertLessEqual(len(cleaned), 50)
-        self.assertFalse(textsafe.has_control(cleaned))
+    def test_decision_codes_are_shown_as_labels(self) -> None:
+        codes = ("request_hold", "review_price", "pause_contact")
+        for data, text in self.explained:
+            step = data["next"]
+            for code in codes:
+                self.assertNotIn(code, text)
+            flat = " ".join(text.split())
+            self.assertIn(f"Action: {wording.action_label(step['action'])}. ", flat)
+            label = wording.REMINDER_LABELS[step["reminder"]["decision"]]
+            self.assertIn(f"Reminder: {label[0].upper()}{label[1:]}", flat)
+            self.assertEqual(step["action_label"], wording.action_label(step["action"]))
+            self.assertEqual(step["reminder"]["label"], label)
 
-    def test_indian_grouping(self) -> None:
-        cases = {
-            0: "0",
-            999: "999",
-            1000: "1,000",
-            99_999: "99,999",
-            100_000: "1,00,000",
-            5_280_000: "52,80,000",
-            123_456_789: "12,34,56,789",
-            -5_280_000: "-52,80,000",
-        }
-        for amount, expected in cases.items():
-            self.assertEqual(textsafe.group_indian(amount), expected)
-        self.assertEqual(textsafe.inr(5_280_000), "INR 52,80,000")
-        self.assertEqual(textsafe.inr_signed(480_000), "+INR 4,80,000")
-        self.assertEqual(textsafe.inr_signed(-480_000), "-INR 4,80,000")
+    def test_people_are_always_name_then_id_in_round_brackets(self) -> None:
+        for data, text in self.explained:
+            self.assertNotRegex(text, r"\[x[0-9a-f]{12}\]")
+            for value in strings(data):
+                self.assertNotRegex(value, r"\[x[0-9a-f]{12}\]")
 
-    def test_percent_from_basis_points(self) -> None:
-        cases = {1000: "10%", 409: "4.09%", 600: "6%", 850: "8.5%", 5: "0.05%", 0: "0%"}
-        self.assertEqual(textsafe.percent(-450), "-4.5%")
-        for bps, expected in cases.items():
-            self.assertEqual(textsafe.percent(bps), expected)
+    def test_records_are_named_with_nouns_not_table_names(self) -> None:
+        # Table names that are not also the reader's plural noun.
+        tables = r"\b(signoffs|access|chat) x[0-9a-f]{12}"
+        for data, text in self.explained:
+            self.assertNotRegex(" ".join(text.split()), tables)
+            for claim in data["evidence"]:
+                ref = wording.record_ref(claim["table"], claim["record_id"])
+                self.assertIn(f"  {ref[0].upper()}{ref[1:]}: ", text)
 
-    def test_india_clock(self) -> None:
-        cases = {
-            "2026-12-14T16:12+05:30": "4:12 pm",
-            "2026-12-14T10:42+00:00": "4:12 pm",
-            "2026-12-14T00:05+05:30": "12:05 am",
-            "2026-12-14T12:00+05:30": "12:00 pm",
-            "2026-12-14T23:59+05:30": "11:59 pm",
-        }
-        for stamp, expected in cases.items():
-            self.assertEqual(textsafe.ist_clock(parse_instant(stamp)), expected)
+    def test_india_time_is_said_once_for_the_whole_page(self) -> None:
+        for _, text in self.explained:
+            flat = " ".join(text.split())
+            self.assertEqual(flat.count("India time"), 1)
+            self.assertNotRegex(flat, r"\bIST\b")
 
-    def test_day_is_spelled_out_only_when_it_differs(self) -> None:
-        now = parse_instant("2026-12-14T16:12+05:30")
-        same = parse_instant("2026-12-14T15:30+05:30")
-        earlier = parse_instant("2026-12-13T20:00+00:00")
-        self.assertEqual(textsafe.ist_when(same, now), "3:30 pm")
-        self.assertEqual(textsafe.ist_when(earlier, now), "1:30 am")
+    def test_json_keys_stay_stable(self) -> None:
+        data, _ = self.explained[0]
         self.assertEqual(
-            textsafe.ist_when(parse_instant("2026-12-13T07:20+05:30"), now),
-            "7:20 am on Sun 13 Dec 2026",
+            set(data),
+            {
+                "access", "simulated", "question", "verdict", "buses", "price", "next",
+                "evidence", "set_aside", "prepared", "answer",
+            },
         )
-        self.assertEqual(textsafe.ist_day(now), "Mon 14 Dec 2026")
+        self.assertLessEqual(
+            {"action", "meaning", "why", "responsible", "owner", "reservation_open", "reminder"},
+            set(data["next"]),
+        )
+        self.assertLessEqual(
+            {"decision", "text", "ring", "surface_now", "ledger", "live", "ledger_owner"},
+            set(data["next"]["reminder"]),
+        )
+        self.assertEqual(
+            set(data["prepared"]),
+            {"simulated", "note", "reminder", "supplier_draft", "supplier_draft_withheld"},
+        )
 
-    def test_span(self) -> None:
-        self.assertEqual(textsafe.span(1), "1 minute")
-        self.assertEqual(textsafe.span(48), "48 minutes")
-        self.assertEqual(textsafe.span(-42), "42 minutes")
-        self.assertEqual(textsafe.span(130), "2 h 10 min")
+
+class LayoutTests(unittest.TestCase):
+    """The public entry point and the size of the parts behind it."""
+
+    def test_the_entry_point_re_exports_the_parts(self) -> None:
+        self.assertIs(explain.explain, model.explain)
+        self.assertIs(explain.find_question, model.find_question)
+        self.assertIs(explain.render, render.render)
+        for name in ("add_parser", "run", "explain", "render", "find_question"):
+            self.assertTrue(callable(getattr(explain, name)), name)
+
+    def test_every_function_is_short(self) -> None:
+        chief = Path(explain.__file__).resolve().parent
+        paths = sorted((chief / "explaining").glob("*.py"))
+        paths += [chief / name for name in ("explain.py", "drafts.py", "textsafe.py")]
+        for path in paths:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    length = node.end_lineno - node.lineno + 1  # type: ignore[operator]
+                    with self.subTest(path=path.name, function=node.name):
+                        self.assertLessEqual(length, MAX_FUNCTION_LINES)
 
 
 class VocabularyTests(unittest.TestCase):

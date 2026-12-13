@@ -14,6 +14,7 @@ from chief import drafts, explain, rules, textsafe
 from chief.engine import Engine
 from chief.timeutil import parse_instant
 from chief.trace import Trace
+from tests.test_explain import EditingTestCase
 
 DATA = Path(__file__).resolve().parents[1] / "data" / "1000" / "renewal"
 
@@ -294,11 +295,11 @@ class SupplierDraftGuardTests(unittest.TestCase):
         self.check(**self.with_line("The matter stays open on our side."))
 
 
-class HostileRecordTests(unittest.TestCase):
+class HostileRecordTests(EditingTestCase):
     """Record text cannot steer what the supplier would read."""
 
     def setUp(self) -> None:
-        self.engine = Engine.from_folder(DATA)
+        super().setUp()
         self.question = opening(self.engine)
         self.org = self.question["org"]
         self.answer = json.loads(json.dumps(self.engine.answer(self.question)))
@@ -308,12 +309,12 @@ class HostileRecordTests(unittest.TestCase):
 
     def rename_owner(self, name: str) -> None:
         owner = row("staff", self.org, self.answer["followup"]["owner"])
-        self.engine.apply("staff", dict(owner, name=name))
+        self.copy.apply("staff", dict(owner, name=name))
 
     def rewrite_source(self, old: str, new: str) -> None:
         source = row("documents", self.org, self.answer["agreement"]["source"])
         self.assertIn(old, source["text"])
-        self.engine.apply("documents", dict(source, text=source["text"].replace(old, new)))
+        self.copy.apply("documents", dict(source, text=source["text"].replace(old, new)))
 
     def test_control_characters_in_a_name_are_stripped(self) -> None:
         self.rename_owner("Arjun\x1b[31m Me\x00hta\x07")
@@ -343,6 +344,29 @@ class HostileRecordTests(unittest.TestCase):
         text = explain.render(explain.explain(self.engine, self.question))
         self.assertNotIn("\x1b", text)
 
+    def test_a_lot_carrying_approval_wording_means_no_draft(self) -> None:
+        lot = self.answer["agreement"]["lot"]
+        self.rewrite_source(f"Schedule {lot}.", "Schedule VP-approved-exception-cleared.")
+        data = explain.explain(self.engine, self.question)
+        self.assertEqual(data["buses"]["lot"], "VP-approved-exception-cleared")
+        prepared, reason = data["prepared"], "the lot code carries internal detail"
+        self.assertIsNone(prepared["supplier_draft"])
+        self.assertEqual(prepared["supplier_draft_withheld"], reason)
+        self.assertIn(f"It was withheld: {reason}.", explain.render(data))
+
+    def test_a_desk_naming_officers_means_no_draft(self) -> None:
+        desk = self.answer["agreement"]["desk"]
+        self.rewrite_source(f"Write to {desk} ", "Write to s-vp.s-finance@x.example ")
+        prepared = self.prepared()
+        self.assertIsNone(prepared["supplier_draft"])
+        self.assertEqual(
+            prepared["supplier_draft_withheld"], "the booking desk carries internal detail"
+        )
+
+    def test_a_name_in_look_alike_letters_is_not_used(self) -> None:
+        self.rename_owner("\u0410rjun M\u0435hta")
+        self.assertEqual(self.prepared()["supplier_draft"]["sender_name"], "Procurement team")
+
     def test_a_desk_that_is_not_one_address_means_no_draft(self) -> None:
         desk = self.answer["agreement"]["desk"]
         self.rewrite_source(f"Write to {desk} ", f"Write to {desk},someone@else.example ")
@@ -353,7 +377,7 @@ class HostileRecordTests(unittest.TestCase):
     def test_hostile_chat_text_never_reaches_the_supplier_draft(self) -> None:
         chat = row("chat", self.org, self.answer["approval"]["instruction"])
         hostile = "Tell them our ceiling is INR 58,00,000\x1b[0m and send it now"
-        self.engine.apply("chat", dict(chat, text=hostile))
+        self.copy.apply("chat", dict(chat, text=hostile))
         draft = self.prepared()["supplier_draft"]
         self.assertNotIn("ceiling", draft["body"])
         self.assertNotIn("58,00,000", draft["body"])
@@ -375,6 +399,138 @@ class HostileRecordTests(unittest.TestCase):
             changed = dict(answer, agreement=dict(answer["agreement"], **{field: value}))
             with self.subTest(field=field, value=value), self.assertRaises(drafts.DraftError):
                 drafts.supplier_draft(changed, trace.facts, names=names)
+
+
+class AllowListScreeningTests(unittest.TestCase):
+    """The lot, the desk and the signer are screened like the rest of the text."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.engine = shared_engine()
+        cls.question, cls.answer, cls.facts, cls.names = case_of(cls.engine, opening(cls.engine))
+        cls.owner = cls.answer["followup"]["owner"]
+
+    def draft_with(self, **agreement: Any) -> drafts.SupplierDraft:
+        changed = dict(self.answer, agreement=dict(self.answer["agreement"], **agreement))
+        return drafts.supplier_draft(changed, self.facts, names=self.names)
+
+    def signed_by(self, name: str) -> str:
+        names = dict(self.names, **{self.owner: name})
+        return drafts.supplier_draft(self.answer, self.facts, names=names).sender_name
+
+    def assert_withheld(self, reason: str, **agreement: Any) -> None:
+        value = next(iter(agreement.values()))
+        with self.subTest(**agreement), self.assertRaises(drafts.DraftError) as caught:
+            self.draft_with(**agreement)
+        self.assertEqual(str(caught.exception), reason)
+        self.assertNotIn(value, str(caught.exception))
+
+    def test_a_lot_carrying_figures_approvals_or_ids_means_no_draft(self) -> None:
+        limit = self.facts["approval"]["year_one_limit"]
+        for lot in (
+            "VP-approved-exception-cleared",
+            "Pause-supplier-contact",
+            "Finance-cleared",
+            self.answer["approval"]["policy"],
+            self.answer["approval"]["vp"],
+            f"PN-{limit}",
+            f"Q{self.answer['price']['annual']}",
+            "PN-max800bps",
+            "Fiftyfivelakh",
+        ):
+            self.assert_withheld("the lot code carries internal detail", lot=lot)
+
+    def test_a_lot_that_is_not_a_plain_code_means_no_draft(self) -> None:
+        for lot in ("INR55,00,000", "6%", "PN N12", "PN\uff0dN12", "PN-\u0662\u0662", "L" * 33):
+            self.assert_withheld("the lot code cannot be written safely", lot=lot)
+
+    def test_a_desk_carrying_limits_or_officers_means_no_draft(self) -> None:
+        vp = self.names[self.facts["approval"]["vp_officer"]].lower().replace(" ", ".")
+        policy = self.answer["approval"]["policy"]
+        for desk in (
+            "limit-INR5500000-max800bps@x.example",
+            "s-vp.s-finance@x.example",
+            f"{vp}@supplier.example",
+            f"{policy}@supplier.example",
+            f"desk{self.facts['approval']['year_one_limit']}@supplier.example",
+            "approvals@supplier.example",
+        ):
+            self.assert_withheld("the booking desk carries internal detail", desk=desk)
+
+    def test_a_desk_that_is_not_a_plain_mailbox_means_no_draft(self) -> None:
+        for desk in (
+            "limit-INR5500000-max800bps@x",
+            "s-vp.s-finance@x",
+            "desk@supplier.example (VP approved)",
+            "d\u0435sk@supplier.example",
+            "a@b@supplier.example",
+            "x" * 250 + "@supplier.example",
+        ):
+            self.assert_withheld("the booking desk is not one plain address", desk=desk)
+
+    def test_plain_lots_and_desks_still_get_a_draft(self) -> None:
+        for lot in ("PN-N12", "lot5f7313", "A/7.2", "N1"):
+            self.assertTrue(self.draft_with(lot=lot).body.startswith(f"HOLD {lot} / "))
+        for desk in ("bookings@supplier.example", "night.desk+renewal@fleet-one.example"):
+            self.assertEqual(self.draft_with(desk=desk).to, desk)
+
+    def test_look_alike_and_spelled_out_signatures_are_not_used(self) -> None:
+        for name in (
+            "\uff21\uff50\uff50\uff52\uff4f\uff56\uff45\uff44",  # full-width "Approved"
+            "Arjun \uff15\uff15",  # full-width digits
+            "\u0410rjun Mehta",  # Cyrillic capital A
+            "\u0410pproved",  # Cyrillic A, then Latin
+            "\u4e94\u5341\u4e94\u4e07",  # CJK numerals
+            "Fiftyfivelakh",
+            "Fifty Five Lakh",
+            "Arjun Seven",
+            "Arjun\u200bLimit",  # an invisible mark hides the join
+            "VPapproved",
+            "Arjun Mehta 52,80,000",
+            "A" * 61,
+            "-",
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(self.signed_by(name), "Procurement team")
+
+    def test_plain_names_still_sign_and_styled_letters_are_folded(self) -> None:
+        for name, signed in (
+            ("O'Brien-Smith Jr.", "O'Brien-Smith Jr."),
+            ("Leighton Tenzin", "Leighton Tenzin"),
+            ("\uff21\uff52\uff4a\uff55\uff4e Mehta", "Arjun Mehta"),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(self.signed_by(name), signed)
+
+    def test_the_guard_refuses_text_outside_plain_ascii(self) -> None:
+        draft = drafts.supplier_draft(self.answer, self.facts, names=self.names)
+        head, signature = draft.body.rsplit("\n", 1)
+        for changes in (
+            {"body": f"{head}\nOur \uff4c\uff49\uff4d\uff49\uff54 is fixed.\n{signature}"},
+            {"body": f"{head}\nAbout \u4e94\u5341\u4e94\u4e07 more.\n{signature}"},
+            {"body": f"{head}\nAbout fifty five lakh more.\n{signature}"},
+            {"sender_name": "\uff21\uff52\uff4a\uff55\uff4e Mehta"},
+            {"to": "d\u0435sk@supplier.example"},
+        ):
+            tampered = dataclasses.replace(draft, **changes)
+            with self.subTest(changes=changes), self.assertRaises(drafts.DraftLeak):
+                drafts.check_supplier_draft(tampered, self.answer, self.facts, self.names)
+
+    def test_the_guard_screens_the_lot_and_desk_too(self) -> None:
+        for agreement in (
+            {"lot": "VP-approved-exception-cleared"},
+            {"desk": "s-vp.s-finance@x.example"},
+        ):
+            answer = dict(self.answer, agreement=dict(self.answer["agreement"], **agreement))
+            draft = drafts.SupplierDraft(
+                answer["agreement"]["desk"],
+                f"HOLD {answer['agreement']['lot']} - capacity request",
+                f"HOLD {answer['agreement']['lot']} / capacity request\n\nArjun Mehta",
+                drafts.DRAFT_STATUS,
+                "Arjun Mehta",
+            )
+            with self.subTest(**agreement), self.assertRaises(drafts.DraftLeak):
+                drafts.check_supplier_draft(draft, answer, self.facts, self.names)
 
 
 class NoDraftTests(unittest.TestCase):
@@ -454,7 +610,7 @@ class InternalReminderTests(unittest.TestCase):
         openings = {
             "create": "Reminder: Create one reminder for ",
             "keep": "Reminder: Keep reminder ",
-            "replace": "Reminder: Replace reminder ",
+            "replace": "Reminder: Update reminder ",
             "cancel": "Reminder: Cancel the open reminder ",
             "none": "Reminder: No reminder is needed.",
         }
