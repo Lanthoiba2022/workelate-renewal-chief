@@ -1,0 +1,436 @@
+{
+  "environment": {
+    "label": "",
+    "platform": "macOS-15.7.5-arm64-arm-64bit-Mach-O",
+    "machine": "arm64",
+    "cpu_count": 8,
+    "memory_gib": 8.0,
+    "python": "CPython 3.14.6"
+  },
+  "runs": 5,
+  "method": {
+    "total_seconds": "wall time from starting a fresh child process to reaping it, the child loading the folder, answering every question and writing all answers to a file; a new process every time, the data files already in the operating system's file cache; median of the runs, the two approaches run alternately",
+    "peak_memory": "ru_maxrss of each child from os.wait4 (resident-set high-water mark of that process alone; bytes on macOS, kibibytes on Linux), largest run, in MiB; the bare-interpreter floor is the same reading for a child that runs nothing",
+    "update_entry": "one room record (the latest mail in the most-asked-about task's room) is withheld, the rest loaded and every question answered; then Engine.apply of that record, re-answering Engine.affected and rendering those lines is timed with time.perf_counter_ns, and the answers are compared with a fresh full load; this needs the engine to be running already, and a restart instead costs its total seconds",
+    "update_staff": "the same for one staff record, the most expensive single update: a staff record resolves senders in every room, so it moves every room of its organisation and every question of that organisation is re-answered; also compared with a fresh full load",
+    "update_baseline": "the baseline has no incremental path, so its cost after any update is a complete rerun: the total seconds again",
+    "replay": "answering every question a second time on the warm engine",
+    "checker": "the repository's own check.py, or the file given with --checker, run on each approach's output; never a script found in the data folders"
+  },
+  "interpreter_floor": {
+    "runs": 5,
+    "seconds_median": 0.014377,
+    "seconds_min": 0.014299,
+    "seconds_runs": [
+      0.01572,
+      0.014476,
+      0.014377,
+      0.014299,
+      0.014333
+    ],
+    "peak_mib": 11.11
+  },
+  "datasets": [
+    {
+      "folder": "data/1000/renewal",
+      "people": 1000,
+      "records": 2131,
+      "questions": 121,
+      "approaches": [
+        {
+          "approach": "baseline",
+          "label": "Baseline",
+          "command": "python -m chief.baseline FOLDER",
+          "total": {
+            "runs": 5,
+            "seconds_median": 0.129749,
+            "seconds_min": 0.128444,
+            "seconds_runs": [
+              0.132649,
+              0.129749,
+              0.130604,
+              0.128444,
+              0.129211
+            ],
+            "peak_mib": 22.5
+          },
+          "net_peak_mib": 11.39,
+          "output_bytes": 71739,
+          "update_method": "full_rerun",
+          "update_seconds": 0.129749,
+          "update_questions": 121,
+          "update_records_reread": 2131,
+          "staff_update_seconds": 0.129749,
+          "staff_update_questions": 121,
+          "checker": {
+            "measured": true,
+            "points": 20.0,
+            "out_of": 20.0,
+            "correct_groups": 605,
+            "total_groups": 605,
+            "passed": true,
+            "note": ""
+          }
+        },
+        {
+          "approach": "entry",
+          "label": "Entry",
+          "command": "python -m chief run FOLDER",
+          "total": {
+            "runs": 5,
+            "seconds_median": 0.052772,
+            "seconds_min": 0.052288,
+            "seconds_runs": [
+              0.060919,
+              0.053028,
+              0.052772,
+              0.052288,
+              0.052362
+            ],
+            "peak_mib": 23.16
+          },
+          "net_peak_mib": 12.05,
+          "output_bytes": 71739,
+          "update_method": "incremental",
+          "update_seconds": 6.6292e-05,
+          "update_questions": 2,
+          "update_records_reread": 60,
+          "staff_update_seconds": 0.0022475,
+          "staff_update_questions": 121,
+          "checker": {
+            "measured": true,
+            "points": 20.0,
+            "out_of": 20.0,
+            "correct_groups": 605,
+            "total_groups": 605,
+            "passed": true,
+            "note": ""
+          }
+        }
+      ],
+      "outputs": {
+        "identical": true,
+        "byte_identical": true,
+        "questions_compared": 121,
+        "differing_questions": []
+      },
+      "update": {
+        "table": "mail",
+        "record_id": "x1621e74b446a",
+        "runs": 5,
+        "microseconds_median": 66.292,
+        "microseconds_min": 63.833,
+        "microseconds_runs": [
+          97.416,
+          70.75,
+          63.833,
+          66.292,
+          65.25
+        ],
+        "questions_reanswered": 2,
+        "questions_changed": 2,
+        "questions_total": 121,
+        "room_records": 60,
+        "dataset_records": 2131,
+        "matches_full_load": true
+      },
+      "update_staff": {
+        "org": "TW",
+        "record_id": "xaa10b75e30fd",
+        "runs": 5,
+        "microseconds_median": 2247.5,
+        "microseconds_min": 2241.5,
+        "microseconds_runs": [
+          2256.042,
+          2241.5,
+          2540.334,
+          2247.5,
+          2242.834
+        ],
+        "questions_reanswered": 121,
+        "questions_changed": 2,
+        "questions_total": 121,
+        "org_rooms": 20,
+        "org_records": 1091,
+        "dataset_records": 2131,
+        "matches_full_load": true
+      },
+      "update_sample": {
+        "records": 54,
+        "microseconds_median": 116.167,
+        "microseconds_max": 162.25,
+        "questions_reanswered_median": 5.0,
+        "questions_reanswered_max": 7,
+        "room_records_median": 55.0,
+        "matches_full_load": true,
+        "by_table": [
+          {
+            "table": "access",
+            "records": 6,
+            "microseconds_median": 121.834,
+            "questions_reanswered_median": 5.5
+          },
+          {
+            "table": "chat",
+            "records": 6,
+            "microseconds_median": 114.521,
+            "questions_reanswered_median": 5.0
+          },
+          {
+            "table": "documents",
+            "records": 6,
+            "microseconds_median": 133.52,
+            "questions_reanswered_median": 5.5
+          },
+          {
+            "table": "handoffs",
+            "records": 6,
+            "microseconds_median": 109.501,
+            "questions_reanswered_median": 5.0
+          },
+          {
+            "table": "mail",
+            "records": 6,
+            "microseconds_median": 112.688,
+            "questions_reanswered_median": 5.0
+          },
+          {
+            "table": "policy",
+            "records": 6,
+            "microseconds_median": 128.938,
+            "questions_reanswered_median": 6.0
+          },
+          {
+            "table": "reminders",
+            "records": 6,
+            "microseconds_median": 128.854,
+            "questions_reanswered_median": 6.0
+          },
+          {
+            "table": "signoffs",
+            "records": 6,
+            "microseconds_median": 119.355,
+            "questions_reanswered_median": 5.0
+          },
+          {
+            "table": "tasks",
+            "records": 6,
+            "microseconds_median": 125.938,
+            "questions_reanswered_median": 6.0
+          }
+        ]
+      },
+      "warm": {
+        "load_seconds": 0.012785,
+        "answer_seconds": 0.001918,
+        "replay_runs": 5,
+        "replay_microseconds_median": 153.75,
+        "replay_nanoseconds_per_question": 1270.7
+      },
+      "speedup_total": 2.5,
+      "speedup_update": 1957.2,
+      "speedup_staff_update": 57.7
+    },
+    {
+      "folder": "data/10000/renewal",
+      "people": 10000,
+      "records": 21293,
+      "questions": 1201,
+      "approaches": [
+        {
+          "approach": "baseline",
+          "label": "Baseline",
+          "command": "python -m chief.baseline FOLDER",
+          "total": {
+            "runs": 5,
+            "seconds_median": 6.028641,
+            "seconds_min": 5.932507,
+            "seconds_runs": [
+              6.227735,
+              6.095765,
+              5.932507,
+              5.940782,
+              6.028641
+            ],
+            "peak_mib": 57.23
+          },
+          "net_peak_mib": 46.12,
+          "output_bytes": 708440,
+          "update_method": "full_rerun",
+          "update_seconds": 6.028641,
+          "update_questions": 1201,
+          "update_records_reread": 21293,
+          "staff_update_seconds": 6.028641,
+          "staff_update_questions": 1201,
+          "checker": {
+            "measured": true,
+            "points": 20.0,
+            "out_of": 20.0,
+            "correct_groups": 6005,
+            "total_groups": 6005,
+            "passed": true,
+            "note": ""
+          }
+        },
+        {
+          "approach": "entry",
+          "label": "Entry",
+          "command": "python -m chief run FOLDER",
+          "total": {
+            "runs": 5,
+            "seconds_median": 0.163673,
+            "seconds_min": 0.159831,
+            "seconds_runs": [
+              0.163673,
+              0.159831,
+              0.164078,
+              0.161047,
+              0.166584
+            ],
+            "peak_mib": 49.09
+          },
+          "net_peak_mib": 37.98,
+          "output_bytes": 708440,
+          "update_method": "incremental",
+          "update_seconds": 7.9208e-05,
+          "update_questions": 2,
+          "update_records_reread": 60,
+          "staff_update_seconds": 0.022491584,
+          "staff_update_questions": 1201,
+          "checker": {
+            "measured": true,
+            "points": 20.0,
+            "out_of": 20.0,
+            "correct_groups": 6005,
+            "total_groups": 6005,
+            "passed": true,
+            "note": ""
+          }
+        }
+      ],
+      "outputs": {
+        "identical": true,
+        "byte_identical": true,
+        "questions_compared": 1201,
+        "differing_questions": []
+      },
+      "update": {
+        "table": "mail",
+        "record_id": "x5aaad63ea0c5",
+        "runs": 5,
+        "microseconds_median": 79.208,
+        "microseconds_min": 76.875,
+        "microseconds_runs": [
+          85.75,
+          79.208,
+          79.625,
+          77.125,
+          76.875
+        ],
+        "questions_reanswered": 2,
+        "questions_changed": 2,
+        "questions_total": 1201,
+        "room_records": 60,
+        "dataset_records": 21293,
+        "matches_full_load": true
+      },
+      "update_staff": {
+        "org": "TW",
+        "record_id": "x0b8901dea75b",
+        "runs": 5,
+        "microseconds_median": 22491.584,
+        "microseconds_min": 21969.084,
+        "microseconds_runs": [
+          22502.166,
+          22176.959,
+          21969.084,
+          22491.584,
+          22613.084
+        ],
+        "questions_reanswered": 1201,
+        "questions_changed": 2,
+        "questions_total": 1201,
+        "org_rooms": 200,
+        "org_records": 10893,
+        "dataset_records": 21293,
+        "matches_full_load": true
+      },
+      "update_sample": {
+        "records": 54,
+        "microseconds_median": 121.645,
+        "microseconds_max": 222.75,
+        "questions_reanswered_median": 5.0,
+        "questions_reanswered_max": 6,
+        "room_records_median": 55.0,
+        "matches_full_load": true,
+        "by_table": [
+          {
+            "table": "access",
+            "records": 6,
+            "microseconds_median": 127.688,
+            "questions_reanswered_median": 5.5
+          },
+          {
+            "table": "chat",
+            "records": 6,
+            "microseconds_median": 116.73,
+            "questions_reanswered_median": 5.0
+          },
+          {
+            "table": "documents",
+            "records": 6,
+            "microseconds_median": 135.25,
+            "questions_reanswered_median": 5.5
+          },
+          {
+            "table": "handoffs",
+            "records": 6,
+            "microseconds_median": 117.688,
+            "questions_reanswered_median": 5.0
+          },
+          {
+            "table": "mail",
+            "records": 6,
+            "microseconds_median": 120.458,
+            "questions_reanswered_median": 5.0
+          },
+          {
+            "table": "policy",
+            "records": 6,
+            "microseconds_median": 103.708,
+            "questions_reanswered_median": 6.0
+          },
+          {
+            "table": "reminders",
+            "records": 6,
+            "microseconds_median": 134.542,
+            "questions_reanswered_median": 6.0
+          },
+          {
+            "table": "signoffs",
+            "records": 6,
+            "microseconds_median": 117.896,
+            "questions_reanswered_median": 5.0
+          },
+          {
+            "table": "tasks",
+            "records": 6,
+            "microseconds_median": 137.708,
+            "questions_reanswered_median": 6.0
+          }
+        ]
+      },
+      "warm": {
+        "load_seconds": 0.095645,
+        "answer_seconds": 0.017772,
+        "replay_runs": 5,
+        "replay_microseconds_median": 1575.709,
+        "replay_nanoseconds_per_question": 1312.0
+      },
+      "speedup_total": 36.8,
+      "speedup_update": 76111.5,
+      "speedup_staff_update": 268.0
+    }
+  ],
+  "guards_passed": true
+}

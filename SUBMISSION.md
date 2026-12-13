@@ -132,17 +132,20 @@ Both give identical answers on every question.
 
 | People | Approach | Total seconds | Peak memory in MiB | Time after one update | Checker points |
 | ---: | --- | ---: | ---: | ---: | ---: |
-| 1,000 | Baseline | 0.128 | 24.1 | 127.8 ms (full rerun) | 20.00/20 |
-| 1,000 | Entry | 0.051 | 21.9 | 68 µs; worst case 2.3 ms | 20.00/20 |
-| 10,000 | Baseline | 5.950 | 55.6 | 5.950 s (full rerun) | 20.00/20 |
-| 10,000 | Entry | 0.163 | 41.0 | 83 µs; worst case 22.8 ms | 20.00/20 |
+| 1,000 | Baseline | 0.130 | 22.5 | 129.7 ms (full rerun) | 20.00/20 |
+| 1,000 | Entry | 0.053 | 23.2 | 66 µs; worst case 2.2 ms | 20.00/20 |
+| 10,000 | Baseline | 6.029 | 57.2 | 6.029 s (full rerun) | 20.00/20 |
+| 10,000 | Entry | 0.164 | 49.1 | 79 µs; worst case 22.5 ms | 20.00/20 |
+
+The full measurement, every run included, is in `web/data/bench.json`
+(`python3 chief.py bench ... --runs 5 --json`).
 
 **Time after one update:**
 - **Entry:** one record is withheld, the engine answers everything, and then the record arrives.
   The timing covers `apply`, re-answering only the affected questions and rendering their lines.
   The result is checked against a fresh full load.
 - **Typical case:** the latest mail in the most-asked-about room. Across 54 sampled single-record
-  updates from 9 tables, the median is 121 µs.
+  updates from 9 tables, the median is 122 µs.
 - **Worst case:** a staff record. It can change which sender counts in every room of the
   organisation, so all of that organisation's questions are re-answered.
 - **Baseline:** it has no incremental path, so an update costs a full rerun.
