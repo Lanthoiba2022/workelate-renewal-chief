@@ -8,6 +8,7 @@ input are reported in one line on standard error with exit status 2.
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import os
 import sys
@@ -81,12 +82,29 @@ def _add_inspect(commands: Any) -> None:
     parser.set_defaults(handler=_inspect)
 
 
-# One registrar per subcommand; a new command is one function and one entry.
+# One registrar per built-in subcommand; a new command is one function and one entry.
 _COMMANDS: Tuple[Callable[[Any], None], ...] = (_add_run, _add_inspect)
 
+# Heavier subcommands live in their own modules, each exposing ``add_parser``.
+# They are imported only when asked for, so a plain ``run`` does not pay for them.
+_EXTENSIONS: Tuple[Tuple[str, str, str], ...] = (
+    ("explain", "chief.explain", "explain one answer with its evidence and prepared drafts"),
+    ("replay", "chief.replay", "advance the clock through one renewal and prove replays are safe"),
+    ("bench", "chief.bench", "measure the engine against the unindexed baseline"),
+)
 
-def build_parser() -> argparse.ArgumentParser:
-    """Build the argument parser; each subcommand sets its own ``handler``."""
+
+def _requested_command(argv: Sequence[str]) -> Optional[str]:
+    """Return the subcommand named on the command line, if there is one."""
+    return next((item for item in argv if not item.startswith("-")), None)
+
+
+def build_parser(command: Optional[str] = None) -> argparse.ArgumentParser:
+    """Build the argument parser; each subcommand sets its own ``handler``.
+
+    With ``command`` given, only that extension module is imported; the others
+    are listed by name so that help and error messages stay complete.
+    """
     parser = argparse.ArgumentParser(
         prog="chief",
         description="Offline, deterministic answers to renewal questions.",
@@ -96,12 +114,18 @@ def build_parser() -> argparse.ArgumentParser:
     commands.required = True
     for register in _COMMANDS:
         register(commands)
+    for name, module, summary in _EXTENSIONS:
+        if command is None or command == name:
+            importlib.import_module(module).add_parser(commands)
+        else:
+            commands.add_parser(name, help=summary)
     return parser
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     """Run the command line and return the process exit status."""
-    args = build_parser().parse_args(argv)
+    arguments = sys.argv[1:] if argv is None else list(argv)
+    args = build_parser(_requested_command(arguments)).parse_args(arguments)
     try:
         return args.handler(args)
     except DataError as error:
