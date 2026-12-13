@@ -27,37 +27,24 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
         >
           Skip to content
         </a>
-        <header className="bg-brand text-white shadow">
-          <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-6 gap-y-3 px-4 py-3 sm:px-6">
-            <Link href="/" className="flex items-center gap-2.5 rounded-md">
-              <span
-                aria-hidden="true"
-                className="grid h-8 w-8 place-items-center rounded-lg bg-white text-base font-black text-brand"
-              >
-                C
-              </span>
-              <span className="leading-tight">
-                <span className="block text-lg font-bold tracking-tight">Chief</span>
-                <span className="block text-[0.6875rem] text-sky-100">Are the 12 buses booked?</span>
-              </span>
+        <header className="border-b border-line bg-white">
+          <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-8 gap-y-2 px-4 py-3 sm:px-6">
+            <Link href="/" className="flex items-baseline gap-2 rounded-md">
+              <span className="text-base font-semibold tracking-tight text-ink">Chief</span>
+              <span className="hidden text-sm text-ink-muted sm:inline">Are the 12 buses booked?</span>
             </Link>
             <HeaderNav />
-            <p className="flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-xs font-medium text-white ring-1 ring-white/25">
-              <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-emerald-300" />
-              Offline · deterministic · nothing is sent
-            </p>
           </div>
         </header>
 
-        <main id="main" className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6">
+        <main id="main" className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6">
           {children}
         </main>
 
-        <footer className="border-t border-line bg-white">
-          <div className="mx-auto max-w-7xl px-4 py-4 text-xs text-ink-muted sm:px-6">
-            Every answer on these pages is printed by the Chief command line and shown as it is.
-            Reminders and drafts are simulated: nothing is sent, booked, signed or scheduled. All
-            organisations, people and records are fictional.
+        <footer className="border-t border-line">
+          <div className="mx-auto max-w-6xl px-4 py-4 text-xs text-ink-muted sm:px-6">
+            Answers come straight from the Chief command line, offline. Reminders and drafts are
+            simulated: nothing is sent. All people and records are fictional.
           </div>
         </footer>
       </body>

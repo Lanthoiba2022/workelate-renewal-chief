@@ -5,7 +5,7 @@ export default function NotFound() {
     <div className="mx-auto max-w-xl py-12">
       <section className="panel p-6" aria-labelledby="missing-heading">
         <p className="eyebrow">Not found</p>
-        <h1 id="missing-heading" className="mt-1 text-xl font-bold text-ink">
+        <h1 id="missing-heading" className="mt-1 text-xl font-semibold text-ink">
           There is no such page, question or task
         </h1>
         <p className="mt-2 text-sm text-ink-soft">
@@ -14,9 +14,9 @@ export default function NotFound() {
         </p>
         <Link
           href="/"
-          className="mt-4 inline-block rounded-md bg-brand px-3 py-1.5 text-sm font-semibold text-white hover:bg-brand-strong"
+          className="btn mt-4"
         >
-          Go to the overview
+          Go to all questions
         </Link>
       </section>
     </div>

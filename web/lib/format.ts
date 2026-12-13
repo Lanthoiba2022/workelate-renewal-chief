@@ -119,3 +119,8 @@ export function label(map: Record<string, string>, code: string | null | undefin
   if (!code) return "";
   return map[code] ?? code;
 }
+
+/** A lower-case engine phrase as the start of a sentence: display only. */
+export function sentence(text: string): string {
+  return text ? text.charAt(0).toUpperCase() + text.slice(1) : text;
+}

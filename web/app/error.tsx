@@ -11,26 +11,26 @@ export default function ErrorPage({ reset }: { error: Error & { digest?: string 
     <div className="mx-auto max-w-xl py-12">
       <section className="panel p-6" aria-labelledby="error-heading">
         <p className="eyebrow">Something went wrong</p>
-        <h1 id="error-heading" className="mt-1 text-xl font-bold text-ink">
+        <h1 id="error-heading" className="mt-1 text-xl font-semibold text-ink">
           This answer could not be produced right now
         </h1>
         <p className="mt-2 text-sm text-ink-soft">
           The engine did not return an answer for this page. Nothing was sent or changed. Try
-          again, or go back to the overview.
+          again, or go back to all questions.
         </p>
         <div className="mt-4 flex gap-3">
           <button
             type="button"
             onClick={reset}
-            className="rounded-md bg-brand px-3 py-1.5 text-sm font-semibold text-white hover:bg-brand-strong"
+            className="btn"
           >
             Try again
           </button>
           <Link
             href="/"
-            className="rounded-md px-3 py-1.5 text-sm font-semibold text-brand ring-1 ring-line hover:bg-slate-50"
+            className="btn-quiet"
           >
-            Overview
+            All questions
           </Link>
         </div>
       </section>

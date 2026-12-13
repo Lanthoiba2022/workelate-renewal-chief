@@ -2,8 +2,8 @@
 
 /*
  * System font stacks only: nothing is fetched at runtime, so the app works
- * fully offline. Colours are chosen for WCAG AA contrast on white and on
- * their own tinted backgrounds.
+ * fully offline. One accent colour; red, amber and green appear only where
+ * they carry a status. Every pairing meets WCAG AA on white.
  */
 @theme {
   --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue",
@@ -13,14 +13,14 @@
 
   --color-ink: #0f172a;
   --color-ink-soft: #334155;
-  --color-ink-muted: #475569;
-  --color-line: #e2e8f0;
+  --color-ink-muted: #5b6577;
+  --color-line: #e5e7eb;
   --color-panel: #ffffff;
-  --color-canvas: #f6f7f9;
+  --color-canvas: #fafafa;
 
-  --color-brand: #0b4f6c;
-  --color-brand-strong: #083a50;
-  --color-brand-tint: #e6f1f6;
+  --color-brand: #1e3a5f;
+  --color-brand-strong: #142a46;
+  --color-brand-tint: #eef2f7;
 }
 
 @layer base {
@@ -36,19 +36,20 @@
     text-rendering: optimizeLegibility;
   }
 
+  h1,
+  h2 {
+    text-wrap: balance;
+  }
+
   :focus-visible {
-    outline: 3px solid #1d4ed8;
+    outline: 2px solid #2563eb;
     outline-offset: 2px;
     border-radius: 4px;
   }
 
-  /* The header is dark teal; a blue ring would be invisible there. */
-  header :focus-visible {
-    outline-color: #fde047;
-  }
-
   summary {
     cursor: pointer;
+    list-style: none;
   }
 
   summary::-webkit-details-marker {
@@ -58,11 +59,11 @@
 
 @layer components {
   .panel {
-    @apply rounded-xl border border-line bg-panel shadow-sm;
+    @apply rounded-lg border border-line bg-panel;
   }
 
   .eyebrow {
-    @apply text-xs font-semibold tracking-wider text-ink-muted uppercase;
+    @apply text-xs font-medium text-ink-muted;
   }
 
   .record-id {
@@ -70,15 +71,27 @@
   }
 
   .kv-label {
-    @apply text-xs font-medium text-ink-muted;
+    @apply text-xs text-ink-muted;
   }
 
   .kv-value {
     @apply text-sm text-ink;
   }
 
+  .link {
+    @apply font-medium text-brand underline-offset-2 hover:underline;
+  }
+
+  .btn {
+    @apply inline-flex items-center gap-1.5 rounded-md bg-brand px-3.5 py-2 text-sm font-medium text-white transition-colors duration-150 hover:bg-brand-strong;
+  }
+
+  .btn-quiet {
+    @apply inline-flex items-center gap-1.5 rounded-md border border-line bg-white px-3.5 py-2 text-sm font-medium text-ink transition-colors duration-150 hover:bg-slate-50;
+  }
+
   .chevron {
-    @apply inline-block transition-transform duration-150;
+    @apply inline-block text-ink-muted transition-transform duration-150;
   }
 
   details[open] > summary .chevron {

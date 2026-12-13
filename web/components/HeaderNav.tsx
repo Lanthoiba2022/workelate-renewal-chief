@@ -31,7 +31,7 @@ export function HeaderNav() {
         : null;
 
   const links = [
-    { key: "overview", href: `/${size}`, label: "Overview" },
+    { key: "overview", href: `/${size}`, label: "Questions" },
     { key: "replay", href: `/${size}/replay`, label: "Replay" },
     { key: "performance", href: "/performance", label: "Performance" },
   ] as const;
@@ -39,7 +39,7 @@ export function HeaderNav() {
   return (
     <div className="flex flex-1 flex-wrap items-center justify-between gap-3">
       <nav aria-label="Main">
-        <ul className="flex items-center gap-1">
+        <ul className="flex items-center gap-5">
           {links.map((link) => {
             const active = section === link.key;
             return (
@@ -47,10 +47,10 @@ export function HeaderNav() {
                 <Link
                   href={link.href}
                   aria-current={active ? "page" : undefined}
-                  className={`rounded-md px-3 py-1.5 text-sm font-medium ${
+                  className={`border-b-2 py-1 text-sm transition-colors duration-150 ${
                     active
-                      ? "bg-white/15 text-white"
-                      : "text-sky-100 hover:bg-white/10 hover:text-white"
+                      ? "border-ink font-medium text-ink"
+                      : "border-transparent text-ink-muted hover:text-ink"
                   }`}
                 >
                   {link.label}
@@ -61,26 +61,28 @@ export function HeaderNav() {
         </ul>
       </nav>
 
-      <div className="flex items-center gap-2" role="group" aria-label="Dataset size">
-        <span className="text-xs text-sky-100">Dataset</span>
-        <div className="flex rounded-lg bg-black/20 p-0.5">
-          {SIZES.map((option) => {
-            const active = current === option;
-            return (
-              <Link
-                key={option}
-                href={switchTarget(pathname, option)}
-                aria-current={active ? "true" : undefined}
-                className={`rounded-md px-2.5 py-1 text-xs font-semibold whitespace-nowrap ${
-                  active ? "bg-white text-brand-strong shadow-sm" : "text-sky-50 hover:bg-white/10"
-                }`}
-              >
-                {SIZE_LABELS[option].long}
-              </Link>
-            );
-          })}
+      {section === "performance" ? null : (
+        <div className="flex items-center gap-2" role="group" aria-label="Dataset size">
+          <span className="text-xs text-ink-muted">Dataset</span>
+          <div className="flex rounded-md border border-line p-0.5">
+            {SIZES.map((option) => {
+              const active = current === option;
+              return (
+                <Link
+                  key={option}
+                  href={switchTarget(pathname, option)}
+                  aria-current={active ? "true" : undefined}
+                  className={`rounded px-2 py-0.5 text-xs whitespace-nowrap transition-colors duration-150 ${
+                    active ? "bg-ink font-medium text-white" : "text-ink-muted hover:text-ink"
+                  }`}
+                >
+                  {SIZE_LABELS[option].long}
+                </Link>
+              );
+            })}
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }

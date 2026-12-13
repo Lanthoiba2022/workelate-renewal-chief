@@ -29,16 +29,18 @@ export function CopyButton({ value, label }: { value: string; label?: string }) 
     <button
       type="button"
       onClick={copy}
-      className="inline-flex h-6 items-center rounded px-1.5 text-[0.6875rem] font-medium text-ink-muted ring-1 ring-line ring-inset hover:bg-slate-100 hover:text-ink"
+      className="inline-flex h-6 items-center rounded px-1 text-[0.6875rem] font-medium text-ink-muted hover:bg-slate-100 hover:text-ink"
       aria-label={label ?? (value.length <= 32 ? `Copy ${value}` : "Copy")}
     >
       <span aria-hidden="true">{status === "copied" ? "✓" : "⧉"}</span>
       <span className="sr-only" aria-live="polite">
         {status === "idle" ? "" : text}
       </span>
-      <span aria-hidden="true" className="ml-1 hidden sm:inline">
-        {text}
-      </span>
+      {status === "idle" ? null : (
+        <span aria-hidden="true" className="ml-1">
+          {text}
+        </span>
+      )}
     </button>
   );
 }
