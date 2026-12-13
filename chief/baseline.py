@@ -338,26 +338,35 @@ def owner_at(task: Row, handoffs: Sequence[Row], moment: datetime) -> Tuple[Any,
     return (last.get("to"), last.get("id")) if last else (task.get("owner"), None)
 
 
-def may_reserve(task: Row, mail: Row, sent: datetime, room: Room, staff: Sequence[Row],
-                access: Sequence[Row]) -> bool:
-    """Whether the sender was the owner or a lead when the mail went out.
+def address_of(staff: Sequence[Row], org: Any, person: Any) -> Optional[str]:
+    """Address of the organisation's staff member with this id, if it has one.
 
-    A lead is whoever held a current grant in the task's room at that
-    instant. Judging both roles at the sending time keeps the answer
-    independent of who asks later: a reservation made by a lead still stands
-    after that lead is replaced.
+    Should an id be listed twice the later row stands, as a correction would.
     """
-    org = task.get("org")
-    # Addresses resolve to people inside the organisation only, never by name.
-    senders = [s.get("id") for s in matching(staff, org=org, email=mail.get("sender"))]
-    if owner_at(task, room["handoffs"], sent)[0] in senders:
-        return True
-    return any(has_access(access, org, task.get("room"), person, sent) for person in senders)
+    listed = matching(staff, org=org, id=person)
+    email = listed[-1].get("email") if listed else None
+    return email if isinstance(email, str) else None
+
+
+def may_reserve(task: Row, mail: Row, sent: datetime, room: Room, staff: Sequence[Row],
+                viewer: Any) -> bool:
+    """Whether the sender was the owner when the mail went out, or is the lead.
+
+    The lead is the authorised viewer asking the question; the owner is
+    whoever was responsible at the sending instant, not whoever is now.
+    People are matched on their exact address inside the organisation, never
+    by name, so a namesake or an outside address reserves nothing.
+    """
+    sender, org = mail.get("sender"), task.get("org")
+    if not isinstance(sender, str):
+        return False
+    owner = owner_at(task, room["handoffs"], sent)[0]
+    return sender in (address_of(staff, org, viewer), address_of(staff, org, owner))
 
 
 def find_receipt(task: Row, terms: Terms, room: Room, staff: Sequence[Row],
-                 access: Sequence[Row]) -> Optional[Row]:
-    """First delivered HOLD for the exact lot sent to the desk by the then-owner or lead."""
+                 viewer: Any) -> Optional[Row]:
+    """First delivered HOLD for the exact lot sent to the desk by the then-owner or the lead."""
     opened = instant(task.get("at"))
     prefix = "HOLD {} / ".format(terms.lot)
     hits = []
@@ -367,16 +376,16 @@ def find_receipt(task: Row, terms: Terms, room: Room, staff: Sequence[Row],
             continue
         if not str(mail.get("body") or "").startswith(prefix):
             continue
-        if may_reserve(task, mail, sent, room, staff, access):
+        if may_reserve(task, mail, sent, room, staff, viewer):
             hits.append(mail)
     return min(hits, key=recorded) if hits else None
 
 
 def read_followup(task: Row, terms: Terms, room: Room, staff: Sequence[Row],
-                  access: Sequence[Row], due: datetime, now: datetime) -> Dict[str, Any]:
-    """Owner, promise and reservation state as of the question."""
+                  viewer: Any, due: datetime, now: datetime) -> Dict[str, Any]:
+    """Owner, promise and reservation state as of the question, for the lead asking it."""
     owner, handoff = owner_at(task, room["handoffs"], now)
-    receipt = find_receipt(task, terms, room, staff, access)
+    receipt = find_receipt(task, terms, room, staff, viewer)
     if receipt is not None:
         state = "kept" if reached(receipt.get("at"), due) else "late"
     elif now >= terms.cutoff:
@@ -438,7 +447,7 @@ def answer(question: Mapping[str, Any],
     result["approval"] = read_approval(task, room, terms, offer)
     due = instant(task.get("due"))
     if terms and due:
-        followup = read_followup(task, terms, room, tables["staff"], tables["access"], due, now)
+        followup = read_followup(task, terms, room, tables["staff"], viewer, due, now)
         result["followup"] = followup
         result["next"] = read_next(task, room, result["approval"], followup, due)
     return result
