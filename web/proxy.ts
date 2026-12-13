@@ -3,7 +3,8 @@ import { NextResponse, type NextRequest } from "next/server";
 /**
  * A fresh nonce per page request and a strict Content-Security-Policy.
  * Production allows no eval and no inline script or style without the nonce;
- * development adds only what React's dev tooling needs.
+ * development relaxes only what Next.js's dev tooling needs (eval, inline
+ * styles and the hot-reload socket).
  */
 export function proxy(request: NextRequest) {
   const nonce = Buffer.from(crypto.randomUUID()).toString("base64");
@@ -11,7 +12,9 @@ export function proxy(request: NextRequest) {
   const policy = [
     "default-src 'self'",
     `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${isDev ? " 'unsafe-eval'" : ""}`,
-    `style-src 'self' 'nonce-${nonce}'${isDev ? " 'unsafe-inline'" : ""}`,
+    // Browsers ignore 'unsafe-inline' when a nonce is listed, so development
+    // sends it alone: the dev tools inject unnonced styles.
+    isDev ? "style-src 'self' 'unsafe-inline'" : `style-src 'self' 'nonce-${nonce}'`,
     "img-src 'self' data: blob:",
     "font-src 'self'",
     `connect-src 'self'${isDev ? " ws: wss:" : ""}`,
