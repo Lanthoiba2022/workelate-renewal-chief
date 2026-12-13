@@ -75,5 +75,5 @@ def plural(count: int, singular: str, many: str = "") -> str:
 
 
 def record_ref(table: str, record_id: str) -> str:
-    """Name a record for a reader, for example ``sign-off x31a1fa36f089``."""
+    """Name a record for a reader, for example ``sign-off s-123``."""
     return f"{TABLE_NOUNS.get(table, table)} {record_id}"
