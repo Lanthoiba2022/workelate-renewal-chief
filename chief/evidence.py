@@ -23,22 +23,23 @@ from chief.records import (
     ACCESS_TABLE,
     AGREEMENT,
     AMENDMENT,
+    AMENDMENTS_OF,
     CARRIERS_OF,
-    CHAT_TABLE,
     CHATS,
-    DOCUMENT_TABLE,
+    CHAT_TABLE,
     DOCUMENTS,
-    HANDOFF_TABLE,
+    DOCUMENT_TABLE,
     HANDOFFS_OF,
+    HANDOFF_TABLE,
     MAIL,
     MAIL_TABLE,
     POLICIES,
     POLICY_TABLE,
     QUOTATION,
-    REMINDER_TABLE,
     REMINDERS_OF,
-    SIGNOFF_TABLE,
+    REMINDER_TABLE,
     SIGNOFFS,
+    SIGNOFF_TABLE,
     Document,
     Mail,
     Policy,
@@ -113,10 +114,12 @@ def _unavailable(trace: Trace, group: str, reason: str) -> None:
 def _agreement(trace: Trace, snap: Snapshot, contract: Optional[Agreement]) -> None:
     if contract is None:
         source = snap.document(snap.task.source)
-        reason = rules.source_flaw(snap.task, source) or "the source could not be used"
-        if source is not None:
+        reason = rules.source_flaw(snap.task, source)
+        if reason is None and source is not None:
+            reason = _unreadable_riders(trace, snap, source)
+        elif source is not None:
             trace.rejected(_AGREEMENT, DOCUMENT_TABLE, source.id, reason)
-        _unavailable(trace, _AGREEMENT, reason)
+        _unavailable(trace, _AGREEMENT, reason or "the source could not be used")
         return
     _agreement_rows(trace, snap, contract)
     _note(trace, _AGREEMENT, _agreement_facts(contract))
@@ -173,6 +176,14 @@ def _rider_fact(rider: Document) -> Dict[str, Any]:
     }
 
 
+def _unreadable_riders(trace: Trace, snap: Snapshot, source: Document) -> str:
+    reason = "a rider in force has a charge that could not be read"
+    for rider in snap.rows(AMENDMENTS_OF, source.id):
+        if rules.rider_flaw(rider, snap.now) is None and rules.rider_unreadable(rider):
+            trace.rejected(_AGREEMENT, DOCUMENT_TABLE, rider.id, reason)
+    return reason
+
+
 def _rider_reason(snap: Snapshot, contract: Agreement, rider: Document) -> str:
     if rider.parent != contract.source.id:
         return "amends a different document"
@@ -193,16 +204,20 @@ def _price(
         return
     _quote_rows(trace, snap, contract, offer)
     if offer is None:
-        reason = (
-            "the current charge is not positive"
-            if contract.current <= 0
-            else "no eligible quotation"
-        )
-        _unavailable(trace, _PRICE, reason)
+        _unavailable(trace, _PRICE, _no_offer_reason(snap, contract))
         return
     supplier = contract.terms.supplier
     _letter_rows(trace, snap, offer, supplier)
     _note(trace, _PRICE, _price_facts(offer, supplier))
+
+
+def _no_offer_reason(snap: Snapshot, contract: Agreement) -> str:
+    if contract.current <= 0:
+        return "the current charge is not positive"
+    best = rules.best_quote(snap, contract)
+    if best is None:
+        return "no eligible quotation"
+    return f"the highest eligible revision cannot be priced: {rules.unpriceable(best[0])}"
 
 
 def _quote_rows(
@@ -267,7 +282,12 @@ def _quote_reason(
     if rules.letter_for(snap, quote, supplier) is None:
         return _unmailed_reason(snap, quote, supplier)
     if offer is None:
-        return "eligible, but the current charge is not positive"
+        best = rules.best_quote(snap, contract) if contract.current > 0 else None
+        if best is None:
+            return "eligible, but the current charge is not positive"
+        if quote.id == best[0].id:
+            return f"highest eligible revision, but {rules.unpriceable(quote)}"
+        return f"revision {quote.revision} is below the highest eligible revision"
     if quote.revision != offer.quote.revision:
         return f"revision {quote.revision} is below eligible revision {offer.quote.revision}"
     return "another copy of the same revision was mailed more recently"

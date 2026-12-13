@@ -412,20 +412,16 @@ class IncompleteRecordAgreementTests(AgreementCase):
     two are brought into line (the test then reports an unexpected success).
     """
 
-    @unittest.expectedFailure  # no policy: engine fills approval with nulls, baseline returns null
     def test_room_without_a_policy(self) -> None:
         self.assertAgreement(policies=[])
 
-    @unittest.expectedFailure  # no contract: engine still reports followup and next, baseline null
     def test_task_whose_source_is_not_a_signed_agreement(self) -> None:
         self.assertAgreement(agreement={"status": "draft"})
 
-    @unittest.expectedFailure  # engine prices without the unreadable line, baseline withholds price
     def test_quote_with_an_unreadable_mandatory_amount(self) -> None:
         text = "Tariff letter.\nFleet | INR 4,20,000 | month\nDispatch | INR 5,000.50 | month"
         self.assertAgreement(quotes=[quote(text=text)])
 
-    @unittest.expectedFailure  # engine counts the rider at zero, baseline withholds the agreement
     def test_rider_with_an_unreadable_amount(self) -> None:
         self.assertAgreement(riders=[rider("d-rider", text="Standby vehicles | INR 40k | month")])
 

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from sys import intern
-from typing import Iterable, NamedTuple, Optional, Tuple
+from typing import FrozenSet, Iterable, NamedTuple, Optional, Tuple
 
 from chief.timeutil import parse_instant
 
@@ -19,6 +19,7 @@ __all__ = [
     "first_year",
     "has_recurring",
     "parse_agreement",
+    "parse_charges",
     "parse_lines",
     "recurring",
 ]
@@ -54,25 +55,44 @@ class AgreementTerms(NamedTuple):
     cutoff: int
 
 
-def parse_lines(text: str) -> Tuple[PricedLine, ...]:
-    """Return the priced lines of a document, in the order printed.
+def parse_charges(text: str) -> Tuple[Tuple[PricedLine, ...], FrozenSet[str]]:
+    """Return the readable priced lines and the labels of unreadable ones.
 
-    A line counts only when it has exactly three pipe-separated cells, an
-    ``INR`` amount made of digits and grouping commas, and a known term.
-    Anything else is prose and is ignored rather than guessed at.
+    A line counts as a charge when it has exactly three pipe-separated cells,
+    an ``INR`` amount made of digits and grouping commas, and a known term.
+    Any other line laid out with a pipe is a charge that cannot be read: its
+    label is reported so that a figure depending on it is withheld, because
+    an unreadable charge is unknown, not zero.
     """
     lines = []
+    unreadable = set()
     for raw in text.splitlines():
-        cells = raw.split("|")
-        if len(cells) != 3:
+        cells = [cell.strip() for cell in raw.split("|")]
+        if len(cells) < 2:
             continue
-        label, money, term = (cell.strip() for cell in cells)
-        if not label or term not in _TERMS or not money.startswith(_CURRENCY):
-            continue
-        digits = money[len(_CURRENCY):].strip().replace(",", "")
-        if digits.isascii() and digits.isdigit() and len(digits) <= _MAX_AMOUNT_DIGITS:
-            lines.append(PricedLine(intern(label), int(digits), intern(term)))
-    return tuple(lines)
+        line = _read_line(cells)
+        if line is not None:
+            lines.append(line)
+        elif cells[0]:
+            unreadable.add(intern(cells[0]))
+    return tuple(lines), frozenset(unreadable)
+
+
+def _read_line(cells: "list[str]") -> Optional[PricedLine]:
+    if len(cells) != 3:
+        return None
+    label, money, term = cells
+    if not label or term not in _TERMS or not money.startswith(_CURRENCY):
+        return None
+    digits = money[len(_CURRENCY):].strip().replace(",", "")
+    if not (digits.isascii() and digits.isdigit() and len(digits) <= _MAX_AMOUNT_DIGITS):
+        return None
+    return PricedLine(intern(label), int(digits), intern(term))
+
+
+def parse_lines(text: str) -> Tuple[PricedLine, ...]:
+    """Return the readable priced lines of a document, in the order printed."""
+    return parse_charges(text)[0]
 
 
 def parse_agreement(text: str) -> Optional[AgreementTerms]:

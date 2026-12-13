@@ -12,9 +12,9 @@ from __future__ import annotations
 
 from sys import intern
 from types import MappingProxyType
-from typing import Any, Callable, Hashable, List, Mapping, NamedTuple, Optional, Tuple
+from typing import Any, Callable, FrozenSet, Hashable, List, Mapping, NamedTuple, Optional, Tuple
 
-from chief.terms import AgreementTerms, PricedLine, parse_agreement, parse_lines
+from chief.terms import AgreementTerms, PricedLine, parse_agreement, parse_charges
 from chief.timeutil import parse_instant
 
 __all__ = [
@@ -268,12 +268,14 @@ class Document(NamedTuple):
     access_ends: Optional[int]
     lines: Tuple[PricedLine, ...]
     terms: Optional[AgreementTerms]
+    unreadable: FrozenSet[str] = frozenset()
 
     @classmethod
     def parse(cls, record: Mapping[str, Any]) -> "Document":
         """Build the record from one decoded JSON object."""
         kind = _ident(record, "kind")
         text = _prose(record, "text")
+        lines, unreadable = parse_charges(text)
         return cls(
             _ident(record, "id"),
             _ident(record, "org"),
@@ -288,8 +290,9 @@ class Document(NamedTuple):
             _opt_whole(record, "revision"),
             _opt_ident(record, "lot"),
             _opt_when(record, "access_ends"),
-            parse_lines(text),
+            lines,
             parse_agreement(text) if kind == AGREEMENT else None,
+            unreadable,
         )
 
     def slots(self) -> Tuple[Slot, ...]:

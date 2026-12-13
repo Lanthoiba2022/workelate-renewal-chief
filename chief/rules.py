@@ -88,6 +88,7 @@ CLEARED, APPROVED, EXCEPTION = "cleared", "approved", "exception"
 # Priced-line labels.
 FLEET, DISPATCH, MOBILISATION = "Fleet", "Dispatch", "Mobilisation"
 STANDBY, SERVICE_CREDIT = "Standby vehicles", "Service credit"
+PRICED_LABELS = frozenset((FLEET, DISPATCH, MOBILISATION))
 
 # Answer vocabulary.
 KEPT, LATE, OPEN, OVERDUE, EXPIRED = "kept", "late", "open", "overdue", "expired"
@@ -213,6 +214,8 @@ def source_flaw(task: Task, source: Optional[Document]) -> Optional[str]:
         return "the source document is not a signed agreement"
     if source.terms is None:
         return "the source text could not be read"
+    if FLEET in source.unreadable:
+        return "the source's Fleet charge could not be read"
     if not has_recurring(source.lines, FLEET):
         return "the source has no recurring Fleet line"
     return None
@@ -225,6 +228,11 @@ def rider_flaw(rider: Document, now: int) -> Optional[str]:
     if rider.effective is None or rider.effective > now:
         return "not yet effective"
     return None
+
+
+def rider_unreadable(rider: Document) -> bool:
+    """Whether a rider's Standby or Service credit charge could not be read."""
+    return STANDBY in rider.unreadable or SERVICE_CREDIT in rider.unreadable
 
 
 def rider_delta(rider: Document) -> int:
@@ -250,6 +258,10 @@ def agreement(snap: Snapshot) -> Optional[Agreement]:
         if rider_flaw(rider, snap.now) is None:
             newest[rider.series] = rider
     riders = tuple(sorted(newest.values(), key=_by_id))
+    # A rider in force whose charge cannot be read leaves today's charge
+    # unknown; guessing zero would understate it.
+    if any(rider_unreadable(rider) for rider in riders):
+        return None
     original = recurring(source.lines, FLEET)
     current = original + sum(rider_delta(rider) for rider in riders)
     return Agreement(source, terms, riders, original, current)
@@ -318,8 +330,20 @@ def quote_flaw(quote: Document, lot: str, now: int) -> Optional[str]:
         return "not yet effective"
     if quote.access_ends is not None and now >= quote.access_ends:
         return "access ended"
+    return None
+
+
+def unpriceable(quote: Document) -> Optional[str]:
+    """Why the chosen quotation cannot be priced, or ``None``.
+
+    The offer on the table stays the offer on the table: when it cannot be
+    read the price is unknown, and a lower revision is never substituted.
+    """
+    missing = sorted(quote.unreadable & PRICED_LABELS)
+    if missing:
+        return f"its {', '.join(missing)} charge could not be read"
     if not has_recurring(quote.lines, FLEET):
-        return "no recurring Fleet line"
+        return "it has no recurring Fleet line"
     return None
 
 
@@ -344,6 +368,19 @@ def price(snap: Snapshot, contract: Optional[Agreement]) -> Optional[Offer]:
     """
     if contract is None or contract.current <= 0:
         return None
+    best = best_quote(snap, contract)
+    if best is None:
+        return None
+    quote, letter = best
+    if unpriceable(quote) is not None:
+        return None
+    annual = recurring(quote.lines, FLEET) + recurring(quote.lines, DISPATCH)
+    year_one = annual + first_year(quote.lines, MOBILISATION)
+    return Offer(quote, letter, annual, contract.current, year_one)
+
+
+def best_quote(snap: Snapshot, contract: Agreement) -> Optional[Tuple[Document, Mail]]:
+    """The highest eligible revision and its most recent qualifying letter."""
     lot, supplier = contract.terms.lot, contract.terms.supplier
     best: Optional[Tuple[Document, Mail]] = None
     best_rank: Tuple[Any, ...] = ()
@@ -356,12 +393,7 @@ def price(snap: Snapshot, contract: Optional[Agreement]) -> Optional[Offer]:
         rank = (quote.revision, letter.at, letter.id, quote.at, quote.id)
         if best is None or rank > best_rank:
             best, best_rank = (quote, letter), rank
-    if best is None:
-        return None
-    quote, letter = best
-    annual = recurring(quote.lines, FLEET) + recurring(quote.lines, DISPATCH)
-    year_one = annual + first_year(quote.lines, MOBILISATION)
-    return Offer(quote, letter, annual, contract.current, year_one)
+    return best
 
 
 # --- approval --------------------------------------------------------------
