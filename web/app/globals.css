@@ -1,0 +1,97 @@
+@import "tailwindcss";
+
+/*
+ * System font stacks only: nothing is fetched at runtime, so the app works
+ * fully offline. Colours are chosen for WCAG AA contrast on white and on
+ * their own tinted backgrounds.
+ */
+@theme {
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue",
+    Arial, "Noto Sans", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono",
+    "Courier New", monospace;
+
+  --color-ink: #0f172a;
+  --color-ink-soft: #334155;
+  --color-ink-muted: #475569;
+  --color-line: #e2e8f0;
+  --color-panel: #ffffff;
+  --color-canvas: #f6f7f9;
+
+  --color-brand: #0b4f6c;
+  --color-brand-strong: #083a50;
+  --color-brand-tint: #e6f1f6;
+}
+
+@layer base {
+  html {
+    color-scheme: light;
+  }
+
+  body {
+    background: var(--color-canvas);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  :focus-visible {
+    outline: 3px solid #1d4ed8;
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+
+  /* The header is dark teal; a blue ring would be invisible there. */
+  header :focus-visible {
+    outline-color: #fde047;
+  }
+
+  summary {
+    cursor: pointer;
+  }
+
+  summary::-webkit-details-marker {
+    display: none;
+  }
+}
+
+@layer components {
+  .panel {
+    @apply rounded-xl border border-line bg-panel shadow-sm;
+  }
+
+  .eyebrow {
+    @apply text-xs font-semibold tracking-wider text-ink-muted uppercase;
+  }
+
+  .record-id {
+    @apply font-mono text-[0.8125rem] text-ink-soft;
+  }
+
+  .kv-label {
+    @apply text-xs font-medium text-ink-muted;
+  }
+
+  .kv-value {
+    @apply text-sm text-ink;
+  }
+
+  .chevron {
+    @apply inline-block transition-transform duration-150;
+  }
+
+  details[open] > summary .chevron {
+    transform: rotate(90deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
