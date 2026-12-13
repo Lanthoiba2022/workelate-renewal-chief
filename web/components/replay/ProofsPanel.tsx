@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { istClock } from "@/lib/format";
 import type { LiveReport, Replay, TwiceReport } from "@/lib/types";
 
-import { PassBadge, SectionHeading } from "../ui";
+import { PassBadge } from "../ui";
 
 function ProofCard({
   title,
@@ -17,14 +17,21 @@ function ProofCard({
   children?: ReactNode;
 }) {
   return (
-    <article className="rounded-xl p-4 ring-1 ring-line ring-inset">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <h3 className="text-sm font-semibold text-ink">{title}</h3>
+    <details className="border-t border-line first-of-type:border-t-0">
+      <summary className="flex items-center justify-between gap-3 py-3.5">
+        <span className="flex items-center gap-2 text-sm font-medium text-ink">
+          <span aria-hidden="true" className="chevron">
+            ›
+          </span>
+          {title}
+        </span>
         <PassBadge passed={passed} />
+      </summary>
+      <div className="pb-5 pl-5">
+        <p className="text-sm text-ink-soft">{summary}</p>
+        {children ? <div className="mt-3">{children}</div> : null}
       </div>
-      <p className="mt-1 text-sm text-ink-soft">{summary}</p>
-      {children ? <div className="mt-3">{children}</div> : null}
-    </article>
+    </details>
   );
 }
 
@@ -137,10 +144,10 @@ function Live({ live }: { live: LiveReport }) {
                     <code className="record-id text-[0.6875rem]">{event.id}</code>
                   </td>
                   <td className="py-1 pr-2">
-                    <span className="rounded bg-sky-50 px-1.5 py-0.5 font-semibold text-sky-900">{event.first}</span>
+                    <span className="font-medium text-ink">{event.first}</span>
                   </td>
                   <td className="py-1 pr-2">
-                    <span className="rounded bg-slate-100 px-1.5 py-0.5 font-semibold text-slate-700">{event.replay}</span>
+                    <span className="text-ink-soft">{event.replay}</span>
                   </td>
                   <td className="py-1 tabular-nums">
                     {event.re_answered} → {event.re_answered_on_replay}
@@ -199,11 +206,14 @@ function Live({ live }: { live: LiveReport }) {
 /** Replays, duplicates, reordering and corrections, each with its pass mark. */
 export function ProofsPanel({ replay, names }: { replay: Replay; names: Map<string, string> }) {
   return (
-    <section aria-labelledby="proofs-heading" className="panel p-5">
-      <SectionHeading id="proofs-heading" eyebrow="Duplicates and updates" title="Proofs">
-        <PassBadge passed={replay.ok}>{replay.ok ? "All proofs pass" : "A proof failed"}</PassBadge>
-      </SectionHeading>
-      <div className="grid gap-4 xl:grid-cols-2">
+    <section aria-labelledby="proofs-heading" className="panel px-6 pt-5 pb-2">
+      <div className="flex flex-wrap items-baseline justify-between gap-3">
+        <h2 id="proofs-heading" className="text-base font-semibold text-ink">
+          Checks
+        </h2>
+        <p className="text-xs text-ink-muted">Repeats, live updates, reordering and corrections</p>
+      </div>
+      <div className="mt-2">
         {replay.twice ? <Twice twice={replay.twice} names={names} /> : null}
         {replay.live ? <Live live={replay.live} /> : null}
         <ProofCard
@@ -215,10 +225,10 @@ export function ProofsPanel({ replay, names }: { replay: Replay; names: Map<stri
               : `The input files changed during the replay.`
           }
         >
-          <code className="block font-mono text-[0.6875rem] break-all text-ink-soft">{replay.input.sha256}</code>
+          <code className="block font-mono text-[0.6875rem] break-all text-ink-muted">{replay.input.sha256}</code>
         </ProofCard>
       </div>
-      <p className="mt-4 text-xs text-ink-muted">{replay.notice}</p>
+      <p className="border-t border-line py-3 text-xs text-ink-muted">{replay.notice}</p>
     </section>
   );
 }

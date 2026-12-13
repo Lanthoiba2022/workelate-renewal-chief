@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 
-import { Bar } from "@/components/Bar";
-import { Badge, PassBadge, SectionHeading } from "@/components/ui";
+import { Disclosure, PassBadge } from "@/components/ui";
 import { microseconds, mib, seconds, thousands } from "@/lib/format";
 import { getBench } from "@/lib/server/bench";
 import type { BenchApproach, BenchDataset } from "@/lib/types";
@@ -18,231 +17,151 @@ const METHOD_LABELS: Record<string, string> = {
   checker: "Checker points",
 };
 
-function updateCell(dataset: BenchDataset, approach: BenchApproach) {
-  if (approach.update_method === "full_rerun") {
-    return (
-      <>
-        <span className="font-mono tabular-nums">{microseconds(approach.update_seconds * 1_000_000)}</span>
-        <span className="block text-xs text-ink-muted">full rerun</span>
-      </>
-    );
-  }
-  return (
-    <>
-      <span className="font-mono tabular-nums">{microseconds(dataset.update.microseconds_median)}</span>
-      <span className="block text-xs text-ink-muted">
-        worst case {microseconds(dataset.update_staff.microseconds_median)}
-      </span>
-    </>
-  );
+function updateTime(dataset: BenchDataset, approach: BenchApproach): number {
+  return approach.update_method === "full_rerun"
+    ? approach.update_seconds * 1_000_000
+    : dataset.update.microseconds_median;
 }
 
-function BarGroup({
-  title,
-  unit,
-  rows,
-}: {
-  title: string;
-  unit: (value: number) => string;
-  rows: Array<{ key: string; label: string; value: number; tone: string }>;
-}) {
-  const max = Math.max(...rows.map((row) => row.value), Number.MIN_VALUE);
+/** Headline figures for one dataset, then Baseline and Entry side by side. */
+function DatasetCard({ dataset }: { dataset: BenchDataset }) {
+  const baseline = dataset.approaches.find((a) => a.approach === "baseline");
+  const entry = dataset.approaches.find((a) => a.approach === "entry");
+  if (!baseline || !entry) return null;
+  const rows = [
+    {
+      key: "total",
+      label: "Total time",
+      base: baseline.total.seconds_median,
+      ours: entry.total.seconds_median,
+      unit: seconds,
+    },
+    {
+      key: "memory",
+      label: "Peak memory",
+      base: baseline.total.peak_mib,
+      ours: entry.total.peak_mib,
+      unit: mib,
+    },
+    {
+      key: "update",
+      label: "After one update",
+      base: updateTime(dataset, baseline),
+      ours: updateTime(dataset, entry),
+      unit: microseconds,
+    },
+  ];
   return (
-    <figure className="space-y-2">
-      <figcaption className="text-sm font-semibold text-ink">{title}</figcaption>
-      <ul className="space-y-1.5">
-        {rows.map((row) => (
-          <li key={row.key} className="grid grid-cols-[9.5rem_1fr_5.5rem] items-center gap-3 text-sm">
-            <span className="text-ink-soft">{row.label}</span>
-            <Bar fraction={row.value / max} className={row.tone} height="h-4" minVisible={0.006} />
-            <span className="text-right font-mono text-xs tabular-nums">{unit(row.value)}</span>
-          </li>
-        ))}
-      </ul>
-    </figure>
+    <section aria-labelledby={`ds-${dataset.people}`} className="panel p-6">
+      <h2 id={`ds-${dataset.people}`} className="text-base font-semibold text-ink">
+        {thousands(dataset.people)} people
+      </h2>
+      <p className="text-xs text-ink-muted">
+        {thousands(dataset.questions)} questions · {thousands(dataset.records)} records
+      </p>
+
+      <dl className="mt-4 grid grid-cols-2 gap-4 rounded-md bg-slate-50 p-4">
+        <div>
+          <dt className="text-xs text-ink-muted">Faster in total</dt>
+          <dd className="text-2xl font-semibold text-ink tabular-nums">{thousands(dataset.speedup_total)}×</dd>
+        </div>
+        <div>
+          <dt className="text-xs text-ink-muted">Faster after one update</dt>
+          <dd className="text-2xl font-semibold text-ink tabular-nums">{thousands(dataset.speedup_update)}×</dd>
+        </div>
+      </dl>
+
+      <table className="mt-4 w-full text-sm">
+        <caption className="sr-only">Baseline and Entry at {thousands(dataset.people)} people</caption>
+        <thead className="text-xs text-ink-muted">
+          <tr>
+            <th scope="col" className="py-2 text-left font-normal">
+              <span className="sr-only">Measure</span>
+            </th>
+            <th scope="col" className="py-2 text-right font-normal">
+              Baseline
+            </th>
+            <th scope="col" className="py-2 text-right font-normal">
+              Entry
+            </th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-line">
+          {rows.map((row) => (
+            <tr key={row.key}>
+              <th scope="row" className="py-2.5 pr-4 text-left font-normal text-ink-soft">
+                {row.label}
+              </th>
+              <td className="py-2.5 text-right text-ink-muted tabular-nums">{row.unit(row.base)}</td>
+              <td className="py-2.5 text-right font-medium text-ink tabular-nums">{row.unit(row.ours)}</td>
+            </tr>
+          ))}
+          <tr>
+            <th scope="row" className="py-2.5 text-left font-normal text-ink-soft">
+              Checker points
+            </th>
+            <td className="py-2.5 text-right text-ink-muted tabular-nums">
+              {baseline.checker.points.toFixed(2)}/{baseline.checker.out_of}
+            </td>
+            <td className="py-2.5 text-right font-medium text-ink tabular-nums">
+              {entry.checker.points.toFixed(2)}/{entry.checker.out_of}
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <p className="mt-3 text-xs text-ink-muted">
+        Answers byte-identical: {dataset.outputs.byte_identical ? "yes" : "no"}. One room record
+        re-answers {dataset.update.questions_reanswered} of {thousands(dataset.update.questions_total)} questions;
+        worst case (one staff record) {microseconds(dataset.update_staff.microseconds_median)}.
+      </p>
+    </section>
   );
 }
 
 export default function PerformancePage() {
   const bench = getBench();
   const env = bench.environment;
-  const rows = bench.datasets.flatMap((dataset) =>
-    dataset.approaches.map((approach) => ({ dataset, approach })),
-  );
 
   return (
     <div className="space-y-6">
-      <header className="panel p-5">
-        <p className="eyebrow">Measured snapshot</p>
-        <h1 className="mt-1 text-2xl font-bold tracking-tight text-ink">Performance</h1>
-        <p className="mt-2 max-w-3xl text-sm text-ink-soft">
-          The indexed engine (Entry) against a deliberately simple implementation with no indexes
-          (Baseline), on the same questions and the same machine. Both give identical answers on
-          every question. These figures were measured once by the command line and saved with the
-          app; this page does not run the benchmark.
+      <header className="space-y-2">
+        <h1 className="text-2xl font-semibold tracking-tight text-ink">Performance</h1>
+        <p className="max-w-2xl text-[0.9375rem] leading-relaxed text-ink-soft">
+          The indexed engine (Entry) against a simple version with no indexes (Baseline), on the
+          same questions and machine. Both give identical answers; lower is better.
         </p>
-        <dl className="mt-4 flex flex-wrap gap-x-6 gap-y-2 text-sm">
-          <div>
-            <dt className="kv-label">Platform</dt>
-            <dd className="font-mono text-[0.8125rem]">{env.platform}</dd>
-          </div>
-          <div>
-            <dt className="kv-label">CPU cores · memory</dt>
-            <dd>
-              {env.cpu_count} cores · {env.memory_gib} GiB ({env.machine})
-            </dd>
-          </div>
-          <div>
-            <dt className="kv-label">Interpreter</dt>
-            <dd>{env.python}</dd>
-          </div>
-          <div>
-            <dt className="kv-label">Runs per figure</dt>
-            <dd>{bench.runs}</dd>
-          </div>
-          <div>
-            <dt className="kv-label">Bare interpreter</dt>
-            <dd>
-              {seconds(bench.interpreter_floor.seconds_median)} · {mib(bench.interpreter_floor.peak_mib)}
-            </dd>
-          </div>
-          <div>
-            <dt className="kv-label">Guards</dt>
-            <dd>
-              <PassBadge passed={bench.guards_passed}>{bench.guards_passed ? "passed" : "failed"}</PassBadge>
-            </dd>
-          </div>
-        </dl>
+        <p className="flex flex-wrap items-center gap-2 text-xs text-ink-muted">
+          {env.machine} · {env.cpu_count} cores · {env.memory_gib} GiB · {env.python} · median of{" "}
+          {bench.runs} runs
+          <PassBadge passed={bench.guards_passed}>{bench.guards_passed ? "guards passed" : "guards failed"}</PassBadge>
+        </p>
       </header>
 
-      <section aria-labelledby="results-heading" className="panel p-5">
-        <SectionHeading id="results-heading" title="Results" eyebrow="Median of the runs; peak is the largest run" />
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
-            <caption className="sr-only">Baseline and Entry at 1,000 and 10,000 people</caption>
-            <thead className="border-b border-line text-xs text-ink-muted">
-              <tr>
-                <th scope="col" className="py-2 pr-3 text-right font-medium">People</th>
-                <th scope="col" className="py-2 pr-3 font-medium">Approach</th>
-                <th scope="col" className="py-2 pr-3 text-right font-medium">Total seconds</th>
-                <th scope="col" className="py-2 pr-3 text-right font-medium">Peak memory</th>
-                <th scope="col" className="py-2 pr-3 text-right font-medium">Time after one update</th>
-                <th scope="col" className="py-2 text-right font-medium">Checker points</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-line">
-              {rows.map(({ dataset, approach }) => {
-                const entry = approach.approach === "entry";
-                return (
-                  <tr key={`${dataset.people}-${approach.approach}`} className={entry ? "bg-brand-tint/50" : undefined}>
-                    <td className="py-2.5 pr-3 text-right font-semibold tabular-nums">{thousands(dataset.people)}</td>
-                    <th scope="row" className="py-2.5 pr-3 font-semibold text-ink">
-                      {approach.label}
-                    </th>
-                    <td className="py-2.5 pr-3 text-right font-mono tabular-nums">
-                      {seconds(approach.total.seconds_median)}
-                    </td>
-                    <td className="py-2.5 pr-3 text-right font-mono tabular-nums">{mib(approach.total.peak_mib)}</td>
-                    <td className="py-2.5 pr-3 text-right">{updateCell(dataset, approach)}</td>
-                    <td className="py-2.5 text-right">
-                      <span className="font-mono tabular-nums">
-                        {approach.checker.points.toFixed(2)}/{approach.checker.out_of}
-                      </span>{" "}
-                      <PassBadge passed={approach.checker.passed} />
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </section>
+      <div className="grid items-start gap-6 lg:grid-cols-2">
+        {bench.datasets.map((dataset) => (
+          <DatasetCard key={dataset.people} dataset={dataset} />
+        ))}
+      </div>
 
-      <section aria-labelledby="bars-heading" className="panel p-5">
-        <SectionHeading id="bars-heading" title="At a glance" eyebrow="Shorter is better" />
-        <div className="grid gap-8 lg:grid-cols-2">
-          {bench.datasets.map((dataset) => {
-            const baseline = dataset.approaches.find((a) => a.approach === "baseline");
-            const entry = dataset.approaches.find((a) => a.approach === "entry");
-            if (!baseline || !entry) return null;
-            return (
-              <div key={dataset.people} className="space-y-5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-base font-semibold text-ink">
-                    {thousands(dataset.people)} people · {thousands(dataset.questions)} questions ·{" "}
-                    {thousands(dataset.records)} records
-                  </h3>
-                  <Badge tone="brand">{dataset.speedup_total}× faster in total</Badge>
-                </div>
-                <BarGroup
-                  title="Total seconds"
-                  unit={seconds}
-                  rows={[
-                    { key: "b", label: "Baseline", value: baseline.total.seconds_median, tone: "fill-slate-400" },
-                    { key: "e", label: "Entry", value: entry.total.seconds_median, tone: "fill-sky-700" },
-                  ]}
-                />
-                <BarGroup
-                  title="Peak memory"
-                  unit={mib}
-                  rows={[
-                    { key: "b", label: "Baseline", value: baseline.total.peak_mib, tone: "fill-slate-400" },
-                    { key: "e", label: "Entry", value: entry.total.peak_mib, tone: "fill-sky-700" },
-                  ]}
-                />
-                <BarGroup
-                  title="Time after one update"
-                  unit={(value) => microseconds(value)}
-                  rows={[
-                    {
-                      key: "b",
-                      label: "Baseline (full rerun)",
-                      value: baseline.update_seconds * 1_000_000,
-                      tone: "fill-slate-400",
-                    },
-                    {
-                      key: "w",
-                      label: "Entry, worst case",
-                      value: dataset.update_staff.microseconds_median,
-                      tone: "fill-sky-500",
-                    },
-                    {
-                      key: "e",
-                      label: "Entry, one record",
-                      value: dataset.update.microseconds_median,
-                      tone: "fill-sky-700",
-                    },
-                  ]}
-                />
-                <p className="text-xs text-ink-muted">
-                  One {dataset.update.table ?? "room"} record re-reads {dataset.update.room_records ?? "–"} of{" "}
-                  {thousands(dataset.update.dataset_records)} records and re-answers{" "}
-                  {dataset.update.questions_reanswered} of {thousands(dataset.update.questions_total)} questions.
-                  Across {dataset.update_sample.records} sampled single-record updates the median is{" "}
-                  {microseconds(dataset.update_sample.microseconds_median)}. Outputs byte-identical:{" "}
-                  {dataset.outputs.byte_identical ? "yes" : "no"}.
-                </p>
+      <section aria-labelledby="method-heading" className="panel px-6 py-2">
+        <h2 id="method-heading" className="sr-only">
+          Method
+        </h2>
+        <Disclosure title="How it was measured" hint="A saved snapshot; this page runs nothing">
+          <dl className="space-y-3">
+            {Object.entries(bench.method).map(([key, text]) => (
+              <div key={key} className="grid gap-1 md:grid-cols-[14rem_1fr] md:gap-4">
+                <dt className="text-sm font-medium text-ink">{METHOD_LABELS[key] ?? key}</dt>
+                <dd className="text-sm text-ink-soft">{text}</dd>
               </div>
-            );
-          })}
-        </div>
-      </section>
-
-      <section aria-labelledby="method-heading" className="panel p-5">
-        <SectionHeading id="method-heading" title="How it was measured" />
-        <dl className="space-y-3">
-          {Object.entries(bench.method).map(([key, text]) => (
-            <div key={key} className="grid gap-1 md:grid-cols-[16rem_1fr] md:gap-4">
-              <dt className="text-sm font-semibold text-ink">{METHOD_LABELS[key] ?? key}</dt>
-              <dd className="text-sm text-ink-soft">{text}</dd>
-            </div>
-          ))}
-        </dl>
-        <p className="mt-4 text-xs text-ink-muted">
-          Reproduce with{" "}
-          <code className="font-mono">python3 chief.py bench data/1000/renewal data/10000/renewal --runs 5</code> from
-          the repository root.
-        </p>
+            ))}
+          </dl>
+          <p className="mt-4 text-xs text-ink-muted">
+            Platform {env.platform}. Bare interpreter {seconds(bench.interpreter_floor.seconds_median)} ·{" "}
+            {mib(bench.interpreter_floor.peak_mib)}. Reproduce from the repository root with{" "}
+            <code className="font-mono">python3 chief.py bench data/1000/renewal data/10000/renewal --runs 5</code>.
+          </p>
+        </Disclosure>
       </section>
     </div>
   );
